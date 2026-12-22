@@ -19,6 +19,35 @@ impl InstallChime {
 
     pub const TEXT_ENGLISH: &'static str = "Install complete. You'll now hear your agent speak.";
 
+    pub fn preview(english: bool, voice: String) -> SpeechRequest {
+        let mut request = Self::request(english);
+        request.cue = None;
+        request.envelope.voice = voice;
+        request.agent_type = Some(
+            if english {
+                "vox.preview.en"
+            } else {
+                "vox.preview.ko"
+            }
+            .into(),
+        );
+        request.envelope.text = if english {
+            "Good morning! Let's start with a simple question."
+        } else {
+            "안녕하세요! 오늘 작업을 함께 살펴보고 다음 단계를 정해 볼게요."
+        }
+        .into();
+        request
+    }
+
+    pub fn preview_language(request: &SpeechRequest) -> Option<bool> {
+        match (request.lane, request.agent_type.as_deref()) {
+            (SpeechLane::Work, Some("vox.preview.en")) => Some(true),
+            (SpeechLane::Work, Some("vox.preview.ko")) => Some(false),
+            _ => None,
+        }
+    }
+
     pub fn request(english: bool) -> SpeechRequest {
         SpeechRequest {
             envelope: SpeechEnvelope {

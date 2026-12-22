@@ -1971,7 +1971,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vox"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "libc",
  "ratatui",
@@ -1982,7 +1982,7 @@ dependencies = [
 
 [[package]]
 name = "vox-core"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "libc",
  "serde",
@@ -1994,7 +1994,7 @@ dependencies = [
 
 [[package]]
 name = "vox-tts"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "cpal",
  "serde_json",

@@ -438,13 +438,13 @@ impl<'a> Diagnostics<'a> {
         }
     }
 
-    /// 설정에서 고른 qwen 외 엔진(중복 없이).
+    /// 설정에서 고른 기본 모델 외 엔진(중복 없이).
     fn selected_extra_engines(
         configuration: &VoxConfiguration,
     ) -> Vec<crate::tts_engine::TtsEngine> {
         let mut engines = vec![configuration.korean_engine, configuration.english_engine];
         engines.dedup();
-        engines.retain(|engine| *engine != crate::tts_engine::TtsEngine::Qwen);
+        engines.retain(|engine| *engine != crate::tts_engine::TtsEngine::Supertonic);
         engines
     }
 
@@ -1562,23 +1562,22 @@ mod tests {
             ["Daemon", "Korean model", "English model", "First audio"]
         );
         assert_eq!(rows[0].1, "Stopped · No socket");
-        assert_eq!(rows[1].1, "Qwen3 · Not downloaded · 3.08 GB");
-        assert_eq!(rows[2].1, rows[1].1);
+        assert_eq!(rows[1].1, "Supertonic · Not downloaded · 403.5 MB");
+        assert_eq!(rows[2].1, "Kokoro · Not downloaded · 389.4 MB");
         crate::runtime_init::write_healthy_runtime_for_test(&home);
-        assert_eq!(diagnostics.service_rows()[2].1, "Qwen3 · Ready · 3.08 GB");
-        save_engines(&home, crate::tts_engine::TtsEngine::Ming);
-        let rows = diagnostics.service_rows();
-        assert_eq!(rows[1].1, "Ming · Not downloaded · 1.62 GB");
-        assert_eq!(rows[2].1, "Qwen3 · Ready · 3.08 GB");
+        assert_eq!(
+            diagnostics.service_rows()[1].1,
+            "Supertonic · Ready · 403.5 MB"
+        );
         let (_, rows) =
-            diagnostics.service_state_and_rows(Some(crate::tts_engine::TtsEngine::Ming));
-        assert_eq!(rows[1].1, "Ming · Downloading · 1.62 GB");
+            diagnostics.service_state_and_rows(Some(crate::tts_engine::TtsEngine::Kokoro));
+        assert_eq!(rows[2].1, "Kokoro · Downloading · 389.4 MB");
         fs::remove_dir_all(&home).ok();
     }
 
-    fn save_engines(home: &Path, korean: crate::tts_engine::TtsEngine) {
+    fn save_engines(home: &Path, english: crate::tts_engine::TtsEngine) {
         VoxConfiguration {
-            korean_engine: korean,
+            english_engine: english,
             ..Default::default()
         }
         .save(&VoxPaths::for_home(home).config_url)
@@ -1589,14 +1588,15 @@ mod tests {
     fn doctor_asks_for_restart_only_for_a_selected_engine_without_a_model() {
         let home = temporary_home();
         let doctor = || Diagnostics::with_checks(&home, |_| false, |_| false).doctor();
+        save_engines(&home, crate::tts_engine::TtsEngine::Supertonic);
         assert!(!doctor()
             .iter()
             .any(|f| f.code.starts_with("runtime.model.")));
-        save_engines(&home, crate::tts_engine::TtsEngine::Supertonic);
+        save_engines(&home, crate::tts_engine::TtsEngine::Kokoro);
         let findings = doctor();
         let finding = findings
             .iter()
-            .find(|f| f.code == "runtime.model.supertonic")
+            .find(|f| f.code == "runtime.model.kokoro")
             .unwrap();
         assert!(!finding.ok);
         assert!(finding.recovery.as_ref().unwrap().contains("vox restart"));

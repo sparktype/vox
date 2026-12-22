@@ -384,7 +384,10 @@ impl<B: TtsBackend + 'static, A: AudioPlaying + 'static> VoxDaemon<B, A> {
                 guard.discard_active = false;
             }
 
-            let current = configuration();
+            let mut current = configuration();
+            if let Some(english) = crate::install_chime::InstallChime::preview_language(&request) {
+                current.english = english;
+            }
             let report_playback_error = |err: crate::audio_player::AudioPlayerError| {
                 if let Some(record_error) = &record_error {
                     let detail: String = format!("{err:?}").chars().take(80).collect();
@@ -899,7 +902,10 @@ mod tests {
             SpeechQueue::new(8, Duration::ZERO),
             SentenceBackend::new(audio.clone()),
             SharedAudio(audio.clone()),
-            VoxConfiguration::default,
+            || VoxConfiguration {
+                english: false,
+                ..Default::default()
+            },
             None,
         );
         (daemon, audio)
@@ -986,7 +992,10 @@ mod tests {
             SpeechQueue::new(8, Duration::ZERO),
             ContinuationBackend,
             SharedAudio(audio.clone()),
-            VoxConfiguration::default,
+            || VoxConfiguration {
+                english: false,
+                ..Default::default()
+            },
             None,
         );
         let mut tired = request(SpeechPriority::Main, "a. b.", 0.8);
@@ -1051,6 +1060,7 @@ mod tests {
     #[test]
     fn style_instruct_reflects_lane_emotion_tone_speed_and_night_whisper() {
         let configuration = || VoxConfiguration {
+            english: false,
             night_whisper: true,
             mode: VoxMode::Night,
             ..VoxConfiguration::default()
@@ -1125,6 +1135,7 @@ mod tests {
     #[test]
     fn synthesizes_with_the_pronunciation_lexicon_but_keeps_history_text() {
         let configuration = || VoxConfiguration {
+            english: false,
             pronunciations: HashMap::from([("MCP".to_string(), "엠씨피".to_string())]),
             ..VoxConfiguration::default()
         };
@@ -1227,7 +1238,7 @@ mod tests {
     }
 
     #[test]
-    fn english_mode_keeps_learning_and_emotion_on_qwen() {
+    fn english_mode_keeps_learning_and_emotion() {
         let daemon = VoxDaemon::new(
             None,
             SpeechQueue::new(8, Duration::ZERO),
@@ -1262,6 +1273,31 @@ mod tests {
     }
 
     #[test]
+    fn korean_preview_does_not_change_the_next_english_briefing() {
+        use crate::tts_engine::TtsEngine;
+        let daemon = VoxDaemon::new(
+            None,
+            SpeechQueue::new(8, Duration::ZERO),
+            RecordingBackend::new(None),
+            RecordingAudio::new(None),
+            VoxConfiguration::default,
+            None,
+        );
+        daemon.submit(crate::install_chime::InstallChime::preview(
+            false,
+            "F1".into(),
+        ));
+        daemon.backend.wait_until_count(1);
+        daemon.submit(request(SpeechPriority::Main, "Ready.", 0.5));
+        daemon.backend.wait_until_count(2);
+        daemon.shutdown();
+        assert_eq!(
+            daemon.backend.engines(),
+            [TtsEngine::Supertonic, TtsEngine::Kokoro]
+        );
+    }
+
+    #[test]
     fn english_engine_reads_only_the_english_original_in_english_mode() {
         use crate::tts_engine::TtsEngine;
         let daemon = VoxDaemon::new(
@@ -1273,7 +1309,7 @@ mod tests {
                 english: true,
                 english_bilingual: true,
                 korean_engine: TtsEngine::Supertonic,
-                english_engine: TtsEngine::Ming,
+                english_engine: TtsEngine::Kokoro,
                 ..Default::default()
             },
             None,
@@ -1283,7 +1319,7 @@ mod tests {
         daemon.shutdown();
         assert_eq!(
             daemon.backend.engines(),
-            [TtsEngine::Ming, TtsEngine::Supertonic]
+            [TtsEngine::Kokoro, TtsEngine::Supertonic]
         );
     }
 
@@ -1296,8 +1332,9 @@ mod tests {
             RecordingBackend::new(None),
             RecordingAudio::new(None),
             || VoxConfiguration {
+                english: false,
                 korean_engine: TtsEngine::Supertonic,
-                english_engine: TtsEngine::Ming,
+                english_engine: TtsEngine::Kokoro,
                 ..Default::default()
             },
             None,
@@ -1437,6 +1474,7 @@ mod tests {
     #[test]
     fn non_english_mode_keeps_request_speed_and_pronunciation() {
         let config = VoxConfiguration {
+            english: false,
             english_speed: 0.8,
             pronunciations: HashMap::from([("MCP".to_string(), "엠씨피".to_string())]),
             ..Default::default()

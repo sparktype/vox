@@ -603,6 +603,14 @@ mod tests {
     use super::*;
     use crate::hook_event::HookEventName;
 
+    fn korean_config() -> VoxConfiguration {
+        VoxConfiguration {
+            english: false,
+            companion_voice: None,
+            ..VoxConfiguration::default()
+        }
+    }
+
     fn event(
         name: HookEventName,
         session_id: &str,
@@ -735,7 +743,7 @@ mod tests {
     fn permission_prompt_notification_is_not_a_notice() {
         let dir = state_dir("permission-prompt");
         let state = SessionStateStore::new(dir.join("state.json"));
-        let engine = engine_with(&state, VoxConfiguration::default());
+        let engine = engine_with(&state, korean_config());
         let mut idle = event(HookEventName::Notification, "s", None, None, None);
         idle.subtype = Some("permission_prompt".to_string());
         assert!(engine.handle(&idle, HostSource::Grok).notice.is_none());
@@ -790,7 +798,8 @@ mod tests {
     fn session_voices_rotate_and_subagents_do_not_take_a_slot() {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionVoiceStore::new(dir.path().join("voices.json"));
-        let engine = HookEngine::new(Some(&store));
+        let state = SessionStateStore::new(dir.path().join("state.json"));
+        let engine = HookEngine::new(Some(&store)).with_state(&state, korean_config());
 
         let text = |result: HookResult| String::from_utf8(result.stdout).unwrap();
 
@@ -900,7 +909,7 @@ mod tests {
         let state = SessionStateStore::new(dir.path().join("state.json"));
         let configuration = VoxConfiguration {
             companion_voice: Some("F3".to_string()),
-            ..Default::default()
+            ..korean_config()
         };
         let engine = HookEngine::new(Some(&voices)).with_state(&state, configuration);
 
@@ -932,7 +941,7 @@ mod tests {
         let voices = SessionVoiceStore::new(dir.join("voices.json"));
         let expected_voice = voices.claim("s1").unwrap();
         let state = SessionStateStore::new(dir.join("state.json"));
-        let engine = HookEngine::new(Some(&voices)).with_state(&state, VoxConfiguration::default());
+        let engine = HookEngine::new(Some(&voices)).with_state(&state, korean_config());
 
         let result = engine.handle_at(
             &event_in(HookEventName::PermissionRequest, "s1", "/w/vox"),
@@ -957,14 +966,14 @@ mod tests {
             HostSource::Claude,
             0,
         );
-        assert_eq!(result.notice.unwrap().envelope.voice, "F1");
+        assert_eq!(result.notice.unwrap().envelope.voice, "af_heart");
     }
 
     #[test]
     fn long_turn_without_speech_notifies_on_stop() {
         let dir = state_dir("long");
         let state = SessionStateStore::new(dir.join("state.json"));
-        let engine = HookEngine::new(None).with_state(&state, VoxConfiguration::default());
+        let engine = HookEngine::new(None).with_state(&state, korean_config());
 
         let start = engine.handle_at(
             &event_in(HookEventName::UserPromptSubmit, "s", "/w/vox"),
@@ -1041,7 +1050,7 @@ mod tests {
         let state = SessionStateStore::new(dir.join("state.json"));
         let configuration = VoxConfiguration {
             briefing_reminder: true,
-            ..VoxConfiguration::default()
+            ..korean_config()
         };
         let engine = engine_with(&state, configuration);
         let stop = |active: bool, at: u64, source: HostSource| {
@@ -1135,7 +1144,7 @@ mod tests {
     fn notice_gets_project_label_only_when_another_project_is_active() {
         let dir = state_dir("label");
         let state = SessionStateStore::new(dir.join("state.json"));
-        let engine = HookEngine::new(None).with_state(&state, VoxConfiguration::default());
+        let engine = HookEngine::new(None).with_state(&state, korean_config());
 
         let alone = engine.handle_at(
             &event_in(HookEventName::PermissionRequest, "a", "/w/vox"),
@@ -1164,7 +1173,7 @@ mod tests {
 
         let off = VoxConfiguration {
             session_label: false,
-            ..VoxConfiguration::default()
+            ..korean_config()
         };
         let engine = HookEngine::new(None).with_state(&state, off);
         let unlabeled = engine.handle_at(
@@ -1224,7 +1233,7 @@ mod tests {
     fn stop_failure_notice_depends_on_error_type_and_ends_the_turn() {
         let dir = state_dir("failure");
         let state = SessionStateStore::new(dir.join("state.json"));
-        let engine = engine_with(&state, VoxConfiguration::default());
+        let engine = engine_with(&state, korean_config());
         let text = |subtype: &str, at: u64| {
             engine
                 .handle_at(
@@ -1319,7 +1328,7 @@ mod tests {
     fn auto_mode_permission_prompt_notification_is_the_permission_notice() {
         let dir = state_dir("permission-prompt-auto");
         let state = SessionStateStore::new(dir.join("state.json"));
-        let engine = engine_with(&state, VoxConfiguration::default());
+        let engine = engine_with(&state, korean_config());
         let prompt = |mode: Option<&str>| HookEvent {
             permission_mode: mode.map(str::to_string),
             ..with_subtype(HookEventName::Notification, "permission_prompt")
@@ -1344,7 +1353,7 @@ mod tests {
     fn notification_notices_only_for_waiting_for_input_types() {
         let dir = state_dir("notification");
         let state = SessionStateStore::new(dir.join("state.json"));
-        let engine = engine_with(&state, VoxConfiguration::default());
+        let engine = engine_with(&state, korean_config());
         let notify = |subtype: &str, at: u64| {
             engine
                 .handle_at(
@@ -1388,7 +1397,7 @@ mod tests {
     fn background_completion_notice_has_its_own_text_and_cooldown() {
         let dir = state_dir("agent-completed");
         let state = SessionStateStore::new(dir.join("state.json"));
-        let engine = engine_with(&state, VoxConfiguration::default());
+        let engine = engine_with(&state, korean_config());
         let notify = |subtype: &str, at: u64| {
             engine
                 .handle_at(
@@ -1418,7 +1427,7 @@ mod tests {
     fn elicitation_and_permission_denied_notices_with_cooldown_for_the_latter() {
         let dir = state_dir("elicit");
         let state = SessionStateStore::new(dir.join("state.json"));
-        let engine = engine_with(&state, VoxConfiguration::default());
+        let engine = engine_with(&state, korean_config());
         let at = |name: HookEventName, t: u64| {
             engine
                 .handle_at(&event_in(name, "s", "/w/p"), HostSource::Claude, t)
@@ -1442,7 +1451,7 @@ mod tests {
     fn team_events_are_silent_unless_enabled_and_rate_limited() {
         let dir = state_dir("team");
         let state = SessionStateStore::new(dir.join("state.json"));
-        let off = engine_with(&state, VoxConfiguration::default());
+        let off = engine_with(&state, korean_config());
         assert!(off
             .handle_at(
                 &event_in(HookEventName::TeammateIdle, "s", "/w/p"),
@@ -1456,7 +1465,7 @@ mod tests {
             &state,
             VoxConfiguration {
                 team_notices: true,
-                ..VoxConfiguration::default()
+                ..korean_config()
             },
         );
         let at = |name: HookEventName, t: u64| {
@@ -1491,7 +1500,7 @@ mod tests {
     fn session_end_forgets_the_session_without_a_notice() {
         let dir = state_dir("end");
         let state = SessionStateStore::new(dir.join("state.json"));
-        let engine = engine_with(&state, VoxConfiguration::default());
+        let engine = engine_with(&state, korean_config());
         engine.handle_at(
             &event_in(HookEventName::SessionStart, "a", "/w/vox"),
             HostSource::Claude,
@@ -1530,7 +1539,7 @@ mod tests {
     }
 
     #[test]
-    fn english_mode_appends_guidance_and_leaves_korean_default_alone() {
+    fn english_mode_appends_guidance() {
         let english = VoxConfiguration {
             english: true,
             ..Default::default()
@@ -1661,7 +1670,7 @@ mod tests {
         let config = |mode, muted| VoxConfiguration {
             mode,
             muted,
-            ..Default::default()
+            ..korean_config()
         };
         assert_eq!(
             HookEngine::mode_guidance(&config(VoxMode::Normal, false), None),
@@ -1781,7 +1790,7 @@ mod tests {
     fn auto_compaction_speaks_before_and_chimes_after_manual_is_silent() {
         let dir = state_dir("compact-auto");
         let state = SessionStateStore::new(dir.join("state.json"));
-        let engine = engine_with(&state, VoxConfiguration::default());
+        let engine = engine_with(&state, korean_config());
         engine.handle_at(
             &event_in(HookEventName::UserPromptSubmit, "s", "/w/p"),
             HostSource::Claude,

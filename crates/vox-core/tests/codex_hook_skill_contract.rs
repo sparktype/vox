@@ -25,6 +25,7 @@ fn codex_native_hooks_keep_the_fixed_voice_and_session_in_compact_prompt_output(
     let home = tempfile::tempdir().unwrap();
     let paths = VoxPaths::for_home(home.path());
     VoxConfiguration {
+        english: false,
         companion_voice: Some("M3".into()),
         ..Default::default()
     }
@@ -51,7 +52,7 @@ fn codex_native_hooks_keep_the_fixed_voice_and_session_in_compact_prompt_output(
         );
         assert!(text.contains("ownership"), "{text}");
     }
-    // Includes a real UUID and the default mode guidance, not just a short test id.
+    // Includes a real UUID and Korean mode guidance, not just a short test id.
     assert!(
         prompt.chars().count() < 400,
         "{}: {prompt}",
@@ -146,7 +147,7 @@ fn codex_installed_speak_skill_is_discoverable_for_codex_and_keeps_output_bounda
         "speech metadata must stay out of the chat body"
     );
     assert!(skill.contains("intent") && skill.contains("muted") && skill.contains("ownership"));
-    assert!(skill.contains("tone") && skill.contains("Qwen3-TTS"));
+    assert!(skill.contains("tone") && skill.contains("Kokoro") && skill.contains("Supertonic"));
 }
 
 #[test]

@@ -1,4 +1,4 @@
-// 도우미 발화의 감정 상태(닫힌 enum), Qwen3-TTS 자연어 instruct 생성, 볼륨·쉼표 바이어스
+// 도우미 발화의 감정 상태(닫힌 enum), 자연어 instruct 생성, 볼륨·쉼표 바이어스
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,7 +121,6 @@ impl EmotionProsody {
     }
 
     /// 합성할 본문에서 `<`, `>`와 줄바꿈 외 제어 문자를 제거하고 양끝 공백을 정리한다.
-    /// Qwen3-TTS는 본문 태그가 아니라 `instruct`로 감정을 표현하므로 태그를 주입하지 않는다.
     pub fn sanitize_text(text: &str) -> String {
         let cleaned: String = text
             .chars()
@@ -130,7 +129,7 @@ impl EmotionProsody {
         cleaned.trim().to_string()
     }
 
-    /// Qwen3-TTS의 자연어 `instruct` 프롬프트를 한국어 또는 영어로 생성한다.
+    /// 자연어 `instruct` 프롬프트를 한국어 또는 영어로 생성한다.
     pub fn build_instruct(
         emotion: SpeechEmotion,
         tone: Option<&str>,

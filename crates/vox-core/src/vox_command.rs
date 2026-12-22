@@ -378,8 +378,8 @@ mod tests {
         assert_eq!(original.english_level, "B1");
         assert!(original.english_terms);
         assert_eq!(original.shadowing_ms, 1800);
-        assert!(!VoxConfiguration::default().english);
-        assert_eq!(original.english_voice, "vivian");
+        assert!(VoxConfiguration::default().english);
+        assert_eq!(original.english_voice, "af_heart");
         assert!(!original.briefing_start_always);
         original.save(&path).unwrap();
         for setting in [
@@ -387,7 +387,8 @@ mod tests {
             BriefingSetting::Start(false),
             BriefingSetting::Resume(false),
             BriefingSetting::Progress(0),
-            BriefingSetting::EnglishVoice("serena".into()),
+            BriefingSetting::EnglishEngine(crate::tts_engine::TtsEngine::Supertonic),
+            BriefingSetting::EnglishVoice("F2".into()),
             BriefingSetting::Level("A2".into()),
             BriefingSetting::Terms(true),
             BriefingSetting::Repeat(true),
@@ -404,7 +405,8 @@ mod tests {
                 briefing_resume: false,
                 progress_interval_seconds: 0,
                 english_level: "A2".into(),
-                english_voice: "serena".into(),
+                english_engine: crate::tts_engine::TtsEngine::Supertonic,
+                english_voice: "F2".into(),
                 english_terms: true,
                 english_repeat: true,
                 english_bilingual: true,
@@ -421,6 +423,9 @@ mod tests {
             crate::configuration::ConfigurationCommands::apply_briefing(setting, home.path())
                 .unwrap()
         };
+        apply(BriefingSetting::EnglishEngine(
+            crate::tts_engine::TtsEngine::Supertonic,
+        ));
         assert_eq!(
             apply(BriefingSetting::EnglishVoice("rotate".into())).english_voice,
             "rotate"

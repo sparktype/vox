@@ -2,7 +2,7 @@
 
 [Start with the user guide](README.md) for a first voice test and a tour of the settings. This reference covers host setup, configuration files, and the agent speech tools.
 
-vox runs a background service on Apple Silicon Macs. It uses Qwen3 by default and supports Ming and Supertonic as additional voice engines. The agent writes the text and calls the MCP `speak` tool.
+vox runs a background service on Apple Silicon Macs. It uses Supertonic for Korean and Kokoro by default for English. The agent writes the text and calls the MCP `speak` tool.
 
 ## First installation
 
@@ -32,7 +32,7 @@ If you already run debrief, follow the [migration steps](README.md#migrate-from-
 
 After `vox install`:
 
-1. `vox init` prepares the voice runtime under `~/.vox/runtime/` and downloads the pinned Qwen3 model under `~/.vox/models/`. If `vox doctor` reports `runtime.*` problems, run `vox init --repair`.
+1. `vox init` prepares the voice runtime under `~/.vox/runtime/` and downloads the pinned Supertonic and Kokoro models under `~/.vox/models/`. If `vox doctor` reports `runtime.*` problems, run `vox init --repair`.
 2. LaunchAgent (`com.vox.tts`) starts `vox daemon` (or run `vox start`).
 3. Confirm MCP server `vox` is registered for your host(s).
 4. **Claude Code:** restart the app so `mcp__vox__speak` and `mcp__vox__install` appear. Skills: `~/.claude/skills/vox-{install,speak}`.
@@ -87,7 +87,7 @@ Settings live in `~/.vox/config.json`, and downloaded models live in `~/.vox/mod
 | `koreanEngine`, `companionVoice` | `vox ui` → Korean |
 | `englishEngine`, `englishVoice` | `vox ui` → English |
 
-Choose `qwen`, `ming`, or `supertonic` in either language tab. Use **Download model** to install the selected model and restart the daemon to load it.
+Choose `kokoro` or `supertonic` in the English tab. Korean uses `supertonic`. Use **Download model** to install the selected model and restart the daemon to load it.
 
 `volumeCeilings`, `categoryVoices`, `voiceSpeeds`, `companionVoice`, `nightWhisper`, `earcons`, `briefingReminder`, `permissionRelay`, and `pronunciations` (defaults: `vox` → `복스`, plus Codex/Grok/MCP) are stored in the same file. Playback uses the voice on each `speak` call. Companion playback follows `companionVoice` if set, otherwise the per-session rotation in `~/Library/Application Support/vox/session-voices.json`. Work-lane roles use the [voice catalog](crates/vox-core/src/voice_catalog.rs).
 
@@ -130,8 +130,8 @@ The stdio server supports MCP 2026-07-28 discovery and legacy initialization. Re
 - After writing, changing, or analyzing code, the next action names what you must verify yourself (behavior change, deletion, security or data path, an assumption, how to check or undo), so you keep code ownership and cognitive debt stays low. Trivial changes and subagents skip this.
 - **Silence only** if nothing new and no next action. No file lists or checklists.
 - Only `text` is required (≤ 800 chars). Optional:
-  - `voice`: Qwen3-TTS speakers (`sohee`, `ryan`, `aiden`, `serena`, `vivian`, `eric`, `dylan`, `ono_anna`, `uncle_fu`) or legacy aliases `F1`–`M5`; on `lane=companion` the server uses `companionVoice` if set, else one rotating voice per `session` (without a session, the requested voice or `F1`), so omit it; work lane uses the voice you pass
-  - `emotion`: 10 values (`neutral`, `warm`, `focused`, `concerned`, `relieved`, `tired`, `excited`, `calm`, `urgent`, `curious`) — mapped to expressive natural-language Qwen3-TTS `instruct`, inter-sentence pauses, and subtle volume shaping
+  - `voice`: legacy voice names (`sohee`, `ryan`, `aiden`, `serena`, `vivian`, `eric`, `dylan`, `ono_anna`, `uncle_fu`) or Supertonic voices `F1`–`M5`; on `lane=companion` the server uses `companionVoice` if set, else one rotating voice per `session` (without a session, the requested voice or `F1`), so omit it; work lane uses the voice you pass
+  - `emotion`: 10 values (`neutral`, `warm`, `focused`, `concerned`, `relieved`, `tired`, `excited`, `calm`, `urgent`, `curious`) — mapped to inter-sentence pauses and volume shaping
   - `tone`: companion lane only, up to 200 characters of natural-language delivery guidance such as `"calm and reassuring"`, combined with `emotion`, `speed`, and `nightWhisper`
   - `speed`: 0.7–2.0 (default `0.93`) — pacing cue in `instruct`, also passed to the model's `speed` argument
   - `volume`: 0.0–1.0 (default `0.85`)

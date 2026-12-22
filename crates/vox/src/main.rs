@@ -483,22 +483,17 @@ fn run_command(command: VoxCommand, home: &std::path::Path, output: Output) -> i
     }
 }
 
-fn request_voice_preview(home: &std::path::Path, voice: String) -> Result<(), &'static str> {
+fn request_voice_preview(
+    home: &std::path::Path,
+    voice: String,
+    english: bool,
+) -> Result<(), &'static str> {
     let paths = VoxPaths::for_home(home);
     let config = vox_core::VoxConfiguration::load(&paths.config_url);
     if config.muted {
         return Err("Audio is muted.");
     }
-    // 영어 듣기 중이면 영어, 아니면 한국어 문장으로 같은 목소리를 들려준다.
-    let mut request = vox_core::install_chime::InstallChime::request(config.english);
-    request.cue = None;
-    request.envelope.voice = voice;
-    request.envelope.text = if config.english {
-        "Good morning! Let's take a look at your project and plan the next step."
-    } else {
-        "안녕하세요! 오늘 작업을 함께 살펴보고 다음 단계를 정해 볼게요."
-    }
-    .into();
+    let request = vox_core::install_chime::InstallChime::preview(english, voice);
     UnixSocketClient::new(paths.socket_url)
         .submit(&request)
         .map_err(|_| "Preview failed. Check the connection with 'vox doctor'.")
@@ -600,7 +595,7 @@ fn run_restart(home: &std::path::Path, output: Output) -> i32 {
     }
 }
 
-/// 설정에서 고른 엔진 모델 중 없는 것을 재시작 전에 받는다. 실패해도 재시작은 하고 그 엔진은 qwen으로 읽힌다.
+/// 설정에서 고른 엔진 모델 중 없는 것을 재시작 전에 받는다.
 fn download_selected_models(home: &std::path::Path, output: Output) {
     let configuration = vox_core::VoxConfiguration::load(&VoxPaths::for_home(home).config_url);
     let progress = |step: &str| {
@@ -629,11 +624,14 @@ fn download_selected_models(home: &std::path::Path, output: Output) {
                 let (component, code) = error.record_parts();
                 let _ = live_diagnostics(home).record_error(component, code, &error.detail());
                 if let Output::Ui = output {
-                    eprintln!("Could not prepare {}. Using Qwen3 instead. Run 'vox doctor' ({component}/{code}).", engine.label());
+                    eprintln!(
+                        "Could not prepare {}. Run 'vox doctor' ({component}/{code}).",
+                        engine.label()
+                    );
                     continue;
                 }
                 eprintln!(
-                    "{} 모델을 준비하지 못해 Qwen3로 읽습니다. {}",
+                    "{} 모델을 준비하지 못했습니다. {}",
                     engine.label(),
                     error.message()
                 );

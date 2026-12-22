@@ -1,26 +1,6 @@
 // 발화 텍스트 정리·언어 판별·화자 이름 변환 (MLX 워커 요청 준비)
 
-/// 알 수 없는 보이스 ID.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvalidVoice(pub String);
-
-/// 보이스 ID(Qwen3-TTS 화자 이름 또는 F1~M5 호환 별칭)를 Qwen CustomVoice 화자명으로 변환한다.
-pub fn resolve_speaker(voice: &str) -> Result<&'static str, InvalidVoice> {
-    match voice.trim().to_ascii_lowercase().as_str() {
-        "sohee" | "f1" | "f5" => Ok("sohee"),
-        "serena" | "f2" => Ok("serena"),
-        "vivian" | "f3" => Ok("vivian"),
-        "ono_anna" | "f4" => Ok("ono_anna"),
-        "ryan" | "m1" => Ok("ryan"),
-        "aiden" | "m2" => Ok("aiden"),
-        "eric" | "m3" => Ok("eric"),
-        "dylan" | "m4" => Ok("dylan"),
-        "uncle_fu" | "m5" => Ok("uncle_fu"),
-        _ => Err(InvalidVoice(voice.to_string())),
-    }
-}
-
-/// 입력 문자의 유니코드 대역으로 Qwen3-TTS 언어 코드를 판별한다.
+/// 입력 문자의 유니코드 대역으로 언어 코드를 판별한다.
 pub fn detect_language(text: &str) -> &'static str {
     let mut has_hangul = false;
     let mut has_kana = false;
@@ -110,48 +90,6 @@ fn is_speakable_char(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn resolves_all_qwen_speakers_and_legacy_aliases() {
-        let native = [
-            ("sohee", "sohee"),
-            ("SOHEE", "sohee"),
-            ("ryan", "ryan"),
-            ("aiden", "aiden"),
-            ("serena", "serena"),
-            ("vivian", "vivian"),
-            ("uncle_fu", "uncle_fu"),
-            ("ono_anna", "ono_anna"),
-            ("eric", "eric"),
-            ("dylan", "dylan"),
-        ];
-        for (input, expected) in native {
-            assert_eq!(resolve_speaker(input), Ok(expected), "{input}");
-        }
-
-        let aliases = [
-            ("F1", "sohee"),
-            ("f1", "sohee"),
-            ("F2", "serena"),
-            ("F3", "vivian"),
-            ("F4", "ono_anna"),
-            ("F5", "sohee"),
-            ("M1", "ryan"),
-            ("M2", "aiden"),
-            ("M3", "eric"),
-            ("M4", "dylan"),
-            ("M5", "uncle_fu"),
-        ];
-        for (input, expected) in aliases {
-            assert_eq!(resolve_speaker(input), Ok(expected), "{input}");
-        }
-
-        assert_eq!(
-            resolve_speaker("unknown"),
-            Err(InvalidVoice("unknown".to_string()))
-        );
-        assert_eq!(resolve_speaker(""), Err(InvalidVoice(String::new())));
-    }
 
     #[test]
     fn detects_korean_japanese_chinese_and_english() {

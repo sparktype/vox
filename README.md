@@ -22,7 +22,7 @@ vox init
 vox install
 ```
 
-`vox init` prepares the speech engine and downloads Qwen3. `vox install` connects your agents and starts the background service, called the **daemon**. macOS starts it again when you log in.
+`vox init` prepares the speech engine and downloads Supertonic and Kokoro. `vox install` connects your agents and starts the background service, called the **daemon**. macOS starts it again when you log in.
 
 By default, `vox install` connects Codex, Claude Code, and Grok. To limit setup to specific agents, replace the last command with one of the commands below. Combine flags to select more than one agent. Gemini CLI is optional.
 
@@ -88,7 +88,7 @@ Run `vox ui` whenever you want to change a setting. Changes save immediately to 
 | `1` **Daemon** | Start or stop the service, restart it to load models, or reinstall agent connections. The first action changes with the service state. |
 | `2` **General** | Set the spoken language, mute audio, choose a mode, or quiet speech during calls. |
 | `3` **Briefing** | Choose what the agent explains and when you hear updates. |
-| `4` **Korean** | Select the Korean model, download it, and choose a speaker. |
+| `4` **Korean** | Check Supertonic and choose a speaker (default `F1`). |
 | `5` **English** | Select the English model and speaker, adjust speed, or practice listening. |
 
 Use `Tab` and `Shift+Tab` to switch tabs, `↑` and `↓` to move, and `←` and `→` to change a value. Press `Enter` to select an action. On narrow screens, the selected item's description moves to the bottom of the settings box.
@@ -97,21 +97,18 @@ The status panel refreshes every two seconds. **● On** means the daemon is res
 
 ## Choose a voice and download a model
 
-Start with Qwen3 to try both languages. You can then choose a different model for each language. The English model reads English originals in English listening mode. The Korean model reads Korean translations and other speech.
-
-![English tab showing the Qwen3 download status, model size, speaker, speed, level, repetition, translation, and sentence pause.](docs/images/vox-english.png)
+English listening is on by default. Korean uses Supertonic. English defaults to Kokoro with the American English voice `af_heart` at 0.90× speed. You can also select Supertonic for English. The English model reads English originals in English listening mode. The Korean model reads Korean translations and other speech.
 
 | Model | Download size | What to expect |
 | --- | ---: | --- |
-| **Qwen3** | 3.08 GB | Default voice engine. Supports expressive delivery and starts playing while it generates speech. |
-| **Ming** | 1.62 GB | Five built-in voices. Ignores emotion, tone, and speed settings. |
+| **Kokoro** | 389.4 MB | English default. Uses the local MLX BF16 model and the `af_heart` voice. |
 | **Supertonic** | 403.5 MB | Ten voices, `F1`–`F5` and `M1`–`M5`. Generates a full sentence before playback. |
 
-1. Open **Korean** or **English** and use `←` or `→` on the model row.
-2. Select **Download model**, press `Enter`, then `y` to confirm. **Ready** means the files are already installed. If the base runtime is missing, vox prepares Qwen3 first.
+1. Open **English** and use `←` or `→` on the model row.
+2. Select **Download model**, press `Enter`, then `y` to confirm. **Ready** means the files are already installed. If the base runtime is missing, vox prepares Supertonic first.
 3. Watch the size, estimated progress, and elapsed time at the bottom. You can browse other tabs while the download runs. The estimate uses local file sizes, including partial files.
 4. After a new download, press `r` and confirm the restart. This loads the model, ends current playback, and clears replay history. A restart also downloads any other selected model that is missing.
-5. Choose a voice and press `p` to preview it. If a model is unavailable or synthesis fails, vox falls back to Qwen3.
+5. Press `p` in either language tab to preview that language without changing the listening mode. If synthesis fails, vox reports the failure without switching models.
 
 **For listening practice**, set **General → Language** to **English**. In **English**, try **Speed** at `0.90`, **Level** at `B1`, and **Repeat** on. Increase **Sentence pause** to leave time to speak along. **Korean translation** plays the translation after the English text when the agent supplies one.
 
@@ -163,8 +160,8 @@ Run `vox doctor` first. Match the reported issue to the steps below.
 | The daemon is **Off** | Run `vox start`. If the LaunchAgent is missing, run `vox install` with your original host flags. |
 | **Check** or `socket.unreachable` | Run `vox init` if the runtime is missing. Otherwise run `vox restart`. |
 | `runtime/uv_missing` or `runtime/disk_space` | Install `uv` with `brew install uv` or free enough disk space, then run `vox init`. |
-| `runtime/model_download_failed` | Check access to Hugging Face. Retry **Download model** or run `vox init` for Qwen3. If you use a mirror, set `HF_ENDPOINT`. |
-| `runtime/handshake_failed` | The speech worker failed its startup check. Verify that you're running the current build and retry `vox init`. If it still fails, inspect the worker log before trying `vox init --repair`, which can rebuild the environment and download Qwen3 again. |
+| `runtime/model_download_failed` | Check access to Hugging Face. Retry **Download model** or run `vox init` to prepare both defaults. If you use a mirror, set `HF_ENDPOINT`. |
+| `runtime/handshake_failed` | The speech worker failed its startup check. Verify that you're running the current build and retry `vox init`. If it still fails, inspect the worker log before trying `vox init --repair`, which can rebuild the environment and download Supertonic again. |
 | The preview works but your agent is silent | Check **Mute**, **Companion voice**, and `vox session list`. Reopen the agent, review its hooks, and rerun the install command for that agent if needed. |
 | `install.binary_stale` | For a source build, run `./target/release/vox install` with the original host flags to refresh the installed copy. |
 

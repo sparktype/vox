@@ -301,7 +301,7 @@ mod tests {
         else {
             panic!("발화가 아님")
         };
-        assert_eq!(request.envelope.text, "권한 승인을 기다리고 있습니다.");
+        assert_eq!(request.envelope.text, "Waiting for your permission.");
         assert_eq!(request.lane, crate::speech_lane::SpeechLane::Work);
         assert!(crate::diagnostics::Diagnostics::new(&home)
             .current_error()
@@ -440,7 +440,7 @@ mod tests {
         else {
             panic!("발화가 아님")
         };
-        assert_eq!(request.envelope.text, "API 오류로 작업이 멈췄습니다.");
+        assert_eq!(request.envelope.text, "Stopped: API error.");
         fs::remove_dir_all(&home).ok();
     }
 
@@ -590,7 +590,7 @@ mod tests {
         let undelivered = HookCommandRunner::run(permission, HostSource::Claude, &home);
         assert!(terminal_sequence(&undelivered)
             .unwrap()
-            .contains("권한 승인을 기다리고 있습니다."));
+            .contains("Waiting for your permission."));
         assert!(
             terminal_sequence(&HookCommandRunner::run(
                 permission,

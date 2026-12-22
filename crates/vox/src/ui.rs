@@ -202,7 +202,6 @@ impl Item {
                 | Item::EnglishSpeed
                 | Item::EnglishLevel
                 | Item::Shadowing
-                | Item::KoreanEngine
                 | Item::Voice
                 | Item::EnglishEngine
                 | Item::EnglishVoice
@@ -315,7 +314,7 @@ impl QuickSettings {
                 };
                 format!("{status} · {}", engine.download_size())
             }
-            Item::EnglishSpeed => format!("{:.2}", c.english_speed),
+            Item::EnglishSpeed => format!("{:.2}×", c.english_speed),
             Item::EnglishLevel => c.english_level.clone(),
             Item::Terms => on_off(c.english_terms),
             Item::Repeat => on_off(c.english_repeat),
@@ -348,7 +347,7 @@ impl QuickSettings {
             if RuntimeState::inspect(&RuntimePaths::for_home(&self.home)).model_ready {
                 target
             } else {
-                TtsEngine::Qwen
+                TtsEngine::Supertonic
             },
         )
     }
@@ -370,21 +369,42 @@ impl QuickSettings {
         }
         self.message = Some(if self.runtime_ready() {
             format!("Download {name} ({})? [y/N]", engine.download_size())
-        } else if engine == TtsEngine::Qwen {
-            format!("Set up runtime + Qwen3 ({})? [y/N]", engine.download_size())
+        } else if engine == TtsEngine::Supertonic {
+            format!(
+                "Set up runtime + Supertonic ({})? [y/N]",
+                engine.download_size()
+            )
         } else {
             format!(
-                "Setup + Qwen3 ({}) + {name} ({})? [y/N]",
-                TtsEngine::Qwen.download_size(),
+                "Setup + Supertonic ({}) + {name} ({})? [y/N]",
+                TtsEngine::Supertonic.download_size(),
                 engine.download_size()
             )
         });
         Some(engine)
     }
 
+    fn preview_english(&self) -> bool {
+        match self.current_tab() {
+            Tab::English => true,
+            Tab::Korean => false,
+            _ => self.config.english,
+        }
+    }
+
+    fn hint(&self, item: Item, service: ServiceState) -> &'static str {
+        match item {
+            Item::EnglishVoice if self.config.english_engine == TtsEngine::Kokoro => {
+                "US English · p to preview"
+            }
+            Item::KoreanEngine => "Fixed Korean model",
+            _ => item.description(service),
+        }
+    }
+
     pub fn preview_voice(&self) -> String {
         let c = &self.config;
-        if self.current_tab() == Tab::English || (self.current_tab() != Tab::Korean && c.english) {
+        if self.preview_english() {
             match c.english_voice.as_str() {
                 "rotate" => c.english_engine.voices()[0].to_string(),
                 voice => voice.to_string(),
@@ -500,15 +520,15 @@ impl QuickSettings {
                 let next = choices[step(at, choices.len(), forward)].clone();
                 briefing(BriefingSetting::CompanionVoice(next))
             }
-            Item::KoreanEngine => {
-                let next = TtsEngine::ALL[step(engine_index(c.korean_engine), 3, forward)];
-                briefing(BriefingSetting::KoreanEngine(next))
-            }
+            Item::KoreanEngine => return,
             Item::EnglishEngine => {
-                let next = TtsEngine::ALL[step(engine_index(c.english_engine), 3, forward)];
+                let next = cycle_engine(&TtsEngine::ALL, c.english_engine, forward);
                 briefing(BriefingSetting::EnglishEngine(next))
             }
             Item::EnglishVoice => {
+                if c.english_engine.voices().len() == 1 {
+                    return;
+                }
                 let mut choices = vec!["rotate"];
                 choices.extend(c.english_engine.voices());
                 briefing(BriefingSetting::EnglishVoice(cycle(
@@ -530,11 +550,9 @@ impl QuickSettings {
     }
 }
 
-fn engine_index(engine: TtsEngine) -> usize {
-    TtsEngine::ALL
-        .iter()
-        .position(|e| *e == engine)
-        .unwrap_or(0)
+fn cycle_engine(engines: &[TtsEngine], current: TtsEngine, forward: bool) -> TtsEngine {
+    let at = engines.iter().position(|e| *e == current).unwrap_or(0);
+    engines[step(at, engines.len(), forward)]
 }
 
 fn step(at: usize, len: usize, forward: bool) -> usize {
@@ -545,7 +563,7 @@ fn step(at: usize, len: usize, forward: bool) -> usize {
     }
 }
 
-pub type Preview = fn(&Path, String) -> Result<(), &'static str>;
+pub type Preview = fn(&Path, String, bool) -> Result<(), &'static str>;
 /// 결과를 터미널에 직접 출력하는 기존 CLI 명령.
 pub type Command = fn(&Path) -> i32;
 
@@ -676,7 +694,7 @@ pub fn run(
             state.message = None;
         }
         if action == Action::Preview {
-            state.message = preview(home, state.preview_voice())
+            state.message = preview(home, state.preview_voice(), state.preview_english())
                 .err()
                 .map(str::to_string);
         }
@@ -775,10 +793,26 @@ pub fn draw(
         status_area,
     );
 
+    let compact = tab_area.width < 54;
     let tabs: Vec<Span> = Tab::ALL
         .iter()
         .enumerate()
         .map(|(index, tab)| {
+            if compact {
+                let label = if index == state.tab {
+                    format!(" {} {} ", index + 1, tab.title())
+                } else {
+                    format!(" {} ", index + 1)
+                };
+                return Span::styled(
+                    label,
+                    if index == state.tab {
+                        Style::new().add_modifier(Modifier::REVERSED)
+                    } else {
+                        Style::new()
+                    },
+                );
+            }
             if index == state.tab {
                 Span::styled(
                     format!("[{}] ", tab.title()),
@@ -805,6 +839,11 @@ pub fn draw(
             let value = match value.as_str() {
                 "On" => indicator(ServiceState::On),
                 "Off" => indicator(ServiceState::Off),
+                _ if *item == Item::EnglishVoice
+                    && state.config.english_engine.voices().len() == 1 =>
+                {
+                    Span::raw(value)
+                }
                 _ if item.cycles() => Span::raw(format!("‹ {value} ›")),
                 _ => Span::raw(value),
             };
@@ -825,17 +864,17 @@ pub fn draw(
     let column = rows.iter().map(Line::width).max().unwrap_or_default() + 2;
     let mut block = Block::bordered().title(format!(" {} ", state.current_tab().title()));
     let fits = items.iter().all(|item| {
-        column + Line::from(item.description(service)).width() + 2
+        column + Line::from(state.hint(*item, service)).width() + 2
             <= settings_area.width.saturating_sub(2) as usize
     });
     if fits {
         for (row, item) in rows.iter_mut().zip(items) {
             row.push_span(" ".repeat(column - row.width()));
             row.push_span(Span::styled("│ ", Style::new().fg(Color::DarkGray)));
-            row.push_span(item.description(service));
+            row.push_span(state.hint(*item, service));
         }
     } else {
-        block = block.title_bottom(format!(" {} ", state.item().description(service)));
+        block = block.title_bottom(format!(" {} ", state.hint(state.item(), service)));
     }
     frame.render_widget(
         Paragraph::new(rows)
@@ -880,7 +919,7 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vox_core::{VoxCommand, VoxConfiguration, VoxPaths};
+    use vox_core::{VoxConfiguration, VoxPaths};
 
     fn state_at(home: &Path, item: Item) -> QuickSettings {
         let mut state = QuickSettings::load(home);
@@ -960,6 +999,25 @@ mod tests {
     }
 
     #[test]
+    fn compact_preview_tracks_tab_even_when_listening_language_differs() {
+        let home = tempfile::tempdir().unwrap();
+        let mut state = state_at(home.path(), Item::KoreanEngine);
+        assert!(!state.preview_english());
+        state.config.english = false;
+        state.apply(Action::GoTab(4));
+        assert!(state.preview_english());
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 20)).unwrap();
+        terminal
+            .draw(|f| draw(f, &state, ServiceState::On, &[]))
+            .unwrap();
+        let text = all_text(terminal.backend().buffer());
+        for value in ["5 English", "af_heart", "0.90×"] {
+            assert!(text.contains(value), "{text}");
+        }
+    }
+
+    #[test]
     fn language_tabs_group_engines_and_voices() {
         let home = tempfile::tempdir().unwrap();
         let mut state = state_at(home.path(), Item::KoreanEngine);
@@ -1002,7 +1060,7 @@ mod tests {
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 16)).unwrap();
         let rows = [
             ("Daemon", "Missing".into()),
-            ("Models", "Qwen3".into()),
+            ("Models", "Supertonic".into()),
             ("", "Ready".into()),
             ("First audio", "-".into()),
         ];
@@ -1078,10 +1136,12 @@ mod tests {
     fn voice_cycles_from_rotation_to_first_speaker() {
         let home = tempfile::tempdir().unwrap();
         let mut state = state_at(home.path(), Item::Voice);
+        state.apply(Action::Prev);
+        assert_eq!(saved(home.path()).companion_voice, None);
         state.apply(Action::Next);
         assert_eq!(
             saved(home.path()).companion_voice.as_deref(),
-            Some(VoxCommand::english_voices()[0])
+            Some(TtsEngine::Supertonic.voices()[0])
         );
         state.apply(Action::Prev);
         assert_eq!(saved(home.path()).companion_voice, None);
@@ -1134,7 +1194,7 @@ mod tests {
         let mut state = state_at(home.path(), Item::EnglishSpeed);
         state.apply(Action::Next);
         assert_eq!(saved(home.path()).english_speed, 0.95);
-        assert_eq!(state.value_text(Item::EnglishSpeed), "0.95");
+        assert_eq!(state.value_text(Item::EnglishSpeed), "0.95×");
         ConfigurationCommands::apply_english_speed("2.0", home.path()).unwrap();
         let mut state = state_at(home.path(), Item::EnglishSpeed);
         state.apply(Action::Next);
@@ -1170,44 +1230,36 @@ mod tests {
     #[test]
     fn english_voice_cycles_from_rotate() {
         let home = tempfile::tempdir().unwrap();
+        set(
+            home.path(),
+            BriefingSetting::EnglishEngine(TtsEngine::Supertonic),
+        );
         set(home.path(), BriefingSetting::EnglishVoice("rotate".into()));
         let mut state = state_at(home.path(), Item::EnglishVoice);
         assert_eq!(state.value_text(Item::EnglishVoice), "Rotate");
         state.apply(Action::Next);
         assert_eq!(
             saved(home.path()).english_voice,
-            VoxCommand::english_voices()[0]
+            TtsEngine::Supertonic.voices()[0]
         );
     }
 
     #[test]
-    fn korean_engine_cycles_and_its_voice_list_follows() {
-        use vox_core::tts_engine::TtsEngine;
+    fn kokoro_is_selectable_only_in_english_and_uses_its_single_voice() {
         let home = tempfile::tempdir().unwrap();
-        set(
-            home.path(),
-            BriefingSetting::CompanionVoice(Some("ryan".into())),
-        );
         let mut state = state_at(home.path(), Item::KoreanEngine);
+        state.apply(Action::Prev);
+        assert_eq!(saved(home.path()).korean_engine, TtsEngine::Supertonic);
+        let mut state = state_at(home.path(), Item::EnglishEngine);
+        assert_eq!(state.preview_voice(), "af_heart");
         state.apply(Action::Next);
-        assert_eq!(saved(home.path()).korean_engine, TtsEngine::Ming);
-        state.apply(Action::Next);
-        let config = saved(home.path());
-        assert_eq!(config.korean_engine, TtsEngine::Supertonic);
-        assert_eq!(config.companion_voice, None);
-        let mut state = state_at(home.path(), Item::Voice);
-        state.apply(Action::Next);
-        assert_eq!(saved(home.path()).companion_voice.as_deref(), Some("F1"));
-    }
-
-    #[test]
-    fn english_voice_list_follows_the_english_engine() {
-        use vox_core::tts_engine::TtsEngine;
-        let home = tempfile::tempdir().unwrap();
-        set(home.path(), BriefingSetting::EnglishEngine(TtsEngine::Ming));
+        assert_eq!(saved(home.path()).english_engine, TtsEngine::Supertonic);
+        state.apply(Action::Prev);
+        assert_eq!(saved(home.path()).english_engine, TtsEngine::Kokoro);
+        assert_eq!(saved(home.path()).english_voice, "af_heart");
         let mut state = state_at(home.path(), Item::EnglishVoice);
         state.apply(Action::Next);
-        assert_eq!(saved(home.path()).english_voice, "US_Emma");
+        assert_eq!(saved(home.path()).english_voice, "af_heart");
     }
 
     #[test]
@@ -1215,61 +1267,65 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut state = state_at(home.path(), Item::Language);
         assert_eq!(state.current_tab(), Tab::Basic);
-        assert_eq!(state.value_text(Item::Language), "Korean");
+        assert_eq!(state.value_text(Item::Language), "English");
         state.apply(Action::Activate);
-        assert!(saved(home.path()).english);
+        assert!(!saved(home.path()).english);
         assert_eq!(
             QuickSettings::load(home.path()).value_text(Item::Language),
-            "English"
+            "Korean"
         );
         state.apply(Action::Prev);
-        assert!(!saved(home.path()).english);
+        assert!(saved(home.path()).english);
     }
 
     #[test]
     fn downloads_target_the_current_language_and_require_confirmation() {
         let home = tempfile::tempdir().unwrap();
-        set(home.path(), BriefingSetting::KoreanEngine(TtsEngine::Ming));
-        set(
-            home.path(),
-            BriefingSetting::EnglishEngine(TtsEngine::Supertonic),
-        );
         let mut state = state_at(home.path(), Item::Download);
-        assert_eq!(state.request_download(), Some(TtsEngine::Ming));
+        assert_eq!(state.request_download(), Some(TtsEngine::Supertonic));
         assert!(state
             .message
             .as_ref()
             .unwrap()
-            .contains("Qwen3 (3.08 GB) + Ming (1.62 GB)? [y/N]"));
+            .contains("Supertonic (403.5 MB)? [y/N]"));
         state.apply(Action::NextTab);
         state.apply(Action::Down);
         assert_eq!(state.item(), Item::Download);
-        assert_eq!(state.request_download(), Some(TtsEngine::Supertonic));
-        assert!(!TtsEngine::Supertonic.model_ready(home.path()));
-        state.downloading = Some((TtsEngine::Supertonic, std::time::Instant::now()));
+        let target = TtsEngine::Kokoro;
+        assert_eq!(state.request_download(), Some(target));
+        assert!(state
+            .message
+            .as_ref()
+            .unwrap()
+            .contains("Supertonic (403.5 MB) + Kokoro"));
+        assert!(!target.model_ready(home.path()));
+        state.downloading = Some((target, std::time::Instant::now()));
         let text = all_text(&render(&state));
-        assert!(text.contains("Queued · 403.5 MB"), "{text}");
-        assert!(text.contains("Qwen3 · 0 B / 3.08 GB"), "{text}");
-        TtsEngine::Qwen.mark_model_ready(home.path()).unwrap();
+        assert!(
+            text.contains(&format!("Queued · {}", target.download_size())),
+            "{text}"
+        );
+        assert!(text.contains("Supertonic · 0 B / 403.5 MB"), "{text}");
+        TtsEngine::Supertonic.mark_model_ready(home.path()).unwrap();
         std::fs::write(
-            TtsEngine::Qwen
+            TtsEngine::Supertonic
                 .model_directory(home.path())
                 .join("config.json"),
             "{}",
         )
         .unwrap();
-        let dir = TtsEngine::Supertonic.model_directory(home.path());
+        let dir = target.model_directory(home.path());
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::File::create(dir.join("model"))
             .unwrap()
-            .set_len(201_756_601)
+            .set_len(target.model().snapshot_bytes.div_ceil(2))
             .unwrap();
         let text = all_text(&render(&state));
-        assert!(text.contains("Downloading · 403.5 MB"), "{text}");
-        assert!(text.contains("Supertonic · 201.8 MB / 403.5 MB"), "{text}");
+        assert!(
+            text.contains(&format!("Downloading · {}", target.download_size())),
+            "{text}"
+        );
         assert!(text.contains("~50%"), "{text}");
-        state.apply(Action::PrevTab);
-        assert_eq!(state.value_text(Item::Download), "Press Enter · 1.62 GB");
     }
 
     #[test]
@@ -1290,6 +1346,9 @@ mod tests {
         let mut state = QuickSettings::load(home.path());
         for tab in 1..Tab::ALL.len() {
             state.apply(Action::GoTab(tab));
+            if state.current_tab() == Tab::Korean {
+                state.apply(Action::Up); // The first row is read-only, so edit the voice.
+            }
             state.message = None;
             state.apply(Action::Next);
             assert_eq!(std::fs::read_to_string(&url).unwrap(), "{");
@@ -1325,7 +1384,7 @@ mod tests {
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 20)).unwrap();
         let rows = vec![
             ("Daemon", "Running · Socket OK".to_string()),
-            ("Models", "mlx-community/Qwen3".to_string()),
+            ("Models", "Supertone/supertonic-3".to_string()),
         ];
         terminal
             .draw(|f| draw(f, state, ServiceState::On, &rows))
@@ -1365,7 +1424,7 @@ mod tests {
         let text = all_text(&render(&QuickSettings::load(home.path())));
         for needle in [
             "Running · Socket OK",
-            "mlx-community/Qwen3",
+            "Supertone/supertonic-3",
             "Tab/1–5",
             "r Restart",
             "i Install",
@@ -1412,7 +1471,7 @@ mod tests {
         assert!(
             row.ends_with("│")
                 && row
-                    .split_once("Korean")
+                    .split_once("English")
                     .unwrap()
                     .1
                     .contains("Choose the spoken language"),
@@ -1437,7 +1496,7 @@ mod tests {
                 for item in tab.items() {
                     assert!(
                         text.lines().any(|row| row.contains(item.label(service))
-                            && row.contains(item.description(service))),
+                            && row.contains(state.hint(*item, service))),
                         "{text}"
                     );
                 }

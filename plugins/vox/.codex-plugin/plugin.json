@@ -1,7 +1,7 @@
 {
   "id": "vox",
   "name": "vox",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Local TTS skills for coding agents. Run vox install for MCP and lifecycle hook wiring.",
   "author": {
     "name": "vox contributors"

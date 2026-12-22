@@ -1,4 +1,4 @@
-// 문장 경계 분할과 문장 간 무음 결합 — Qwen3-TTS 청킹 유틸리티
+// 문장 경계 분할과 문장 간 무음 결합
 
 const ABBREVIATIONS: &[&str] = &[
     "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "inc", "ltd", "co", "corp",

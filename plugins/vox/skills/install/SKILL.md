@@ -1,6 +1,6 @@
 ---
 name: vox-install
-description: 'Install or repair the vox daemon (Qwen3-TTS), MCP tools (speak/install), and Claude/Codex/Grok host wiring. Prefer MCP install tool when available.'
+description: 'Install or repair the vox daemon (Supertonic and Kokoro), MCP tools (speak/install), and Claude/Codex/Grok host wiring. Prefer MCP install tool when available.'
 ---
 
 # vox-install

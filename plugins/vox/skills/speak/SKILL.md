@@ -19,13 +19,13 @@ At the end of each user-visible turn, call speak **once**. Two short sentences i
 |-------|----------|--------|
 | text | yes | ≤ 800 chars. Follow the current hook for explanation style and language. In bilingual mode use one English line followed by its Korean translation on a new line |
 | phase | no | Default `final`. Only when the hook requests it, also use `start` for complex goals, `progress` for important changes, or `resume` after compaction. Include `session`, use main priority, omit decision intent |
-| voice | no | Qwen3-TTS speaker (`sohee`, `ryan`, `aiden`, `serena`, `vivian`, `eric`, `dylan`, `ono_anna`, `uncle_fu`) or alias F1…M5 (default `sohee`/F1). On `lane=companion` the server uses the user's `companionVoice` if set, else one rotating voice per `session`, so omit it. Work lane uses this value |
+| voice | no | Supertonic uses F1–F5 and M1–M5. Legacy aliases (`sohee`, `ryan`, `aiden`, `serena`, `vivian`, `eric`, `dylan`, `ono_anna`, `uncle_fu`) remain valid. Omit on `lane=companion` to use `companionVoice` or session rotation. English defaults to Kokoro `af_heart` |
 | speed / volume | no | default 0.93 (0.7–2.0) / 0.85 (0.0–1.0) |
 | session | no | Host session id from the hook; keeps the companion voice |
 | lane | no | `companion` (default) / `work` (facts only, prefer `neutral`) |
 | priority | no | `main` / `subagent` |
-| emotion | no | `neutral`, `warm` (long work done), `focused` (mid-task), `concerned` (blocked or failing), `relieved` (a blocker clears), `tired` (rarely), `excited` (big win or breakthrough), `calm` (steady reassurance), `urgent` (needs immediate attention), `curious` (exploring or investigating) — delivered via Qwen3-TTS natural-language vocal style |
-| tone | no | Companion lane only. Optional natural-language tone/style hint (≤ 200 chars), e.g., "따뜻하고 경쾌하게" or "calm and reassuring" |
+| emotion | no | `neutral`, `warm` (long work done), `focused` (mid-task), `concerned` (blocked or failing), `relieved` (a blocker clears), `tired` (rarely), `excited` (big win or breakthrough), `calm` (steady reassurance), `urgent` (needs immediate attention), `curious` (exploring or investigating) |
+| tone | no | Optional companion style hint (≤ 200 chars) retained for compatibility, e.g., "따뜻하고 경쾌하게" or "calm and reassuring" |
 | intent | no | `decision`: the user must decide or approve before work continues. Plays through quiet/night/companion-off with a chime; mute still silences it. Main only |
 
 Modes: focus = one sentence, quiet = one short sentence or silence, night = only `intent=decision`, muted = do not call speak. Claude/Codex hooks append the current mode; Grok gets it from the speak reply (`mode`, `muted`, `reason`) — follow it next turn.

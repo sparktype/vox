@@ -24,7 +24,7 @@ pub struct SpeechRequest {
     pub priority: SpeechPriority,
     pub lane: SpeechLane,
     pub emotion: SpeechEmotion,
-    /// 자연어 어조/발화 스타일 힌트(선택, 200자 이하). companion 레인에서 Qwen3-TTS instruct에 반영된다.
+    /// 자연어 어조/발화 스타일 힌트(선택, 200자 이하). companion 레인에서 instruct에 반영된다.
     pub tone: Option<String>,
     pub agent_type: Option<String>,
     /// 사용자 결정 대기 — ModePolicy가 상한·companion off·subagent 억제를 건너뛴다(mute는 아님).

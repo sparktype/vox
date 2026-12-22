@@ -1,5 +1,6 @@
 // vox 모드·음소거·도우미 설정 구조체 및 CLI 명령 적용 로직
 use crate::paths::VoxPaths;
+use crate::tts_engine::TtsEngine;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -103,32 +104,35 @@ pub struct VoxConfiguration {
     /// Claude Code 채널 권한 중계(`vox allow|deny`). 호스트가 `--channels`로 이 서버를 골라야 동작한다. 기본 꺼짐.
     #[serde(default)]
     pub permission_relay: bool,
-    /// 영어 듣기 모드: 브리핑·고정 알림을 영어로, 모든 발화를 `english_speed`로 재생한다. 기본 꺼짐.
-    #[serde(default)]
+    /// 영어 듣기 모드: 브리핑·고정 알림을 영어로, 모든 발화를 `english_speed`로 재생한다. 기본 켜짐.
+    #[serde(default = "default_english")]
     pub english: bool,
     /// 영어 듣기 모드의 재생 빠르기(엔진 허용 범위 0.7–2.0).
     #[serde(default = "default_english_speed")]
     pub english_speed: f64,
     #[serde(default = "default_english_voice")]
     pub english_voice: String,
-    /// TTS 합성 단계 수 설정(하위 호환용; Qwen3-TTS 백엔드에서는 선택적으로 무시될 수 있음). 2–16 밖이면 기본 8.
+    /// TTS 합성 단계 수 설정(하위 호환용). 2–16 밖이면 기본 8.
     #[serde(default = "default_synthesis_steps")]
     pub synthesis_steps: i64,
     /// relieved·warm 문장 끝을 `!!`·`?!`로 바꿔 억양을 살린다(설정 호환 유지, 기본 켬).
     #[serde(default = "default_prosody_punctuation")]
     pub prosody_punctuation: bool,
-    /// night 모드에서 속삭임 스타일을 적용한다(Qwen3-TTS 자연어 스타일 또는 호환 태그). 기본 꺼짐.
+    /// night 모드의 속삭임 설정(하위 호환용). 기본 꺼짐.
     #[serde(default)]
     pub night_whisper: bool,
-    /// 도우미 목소리를 하나로 고정한다(Qwen3-TTS 화자 `sohee`…`uncle_fu` 또는 별칭 `F1–M5`). 비어 있거나 모르는 이름이면 세션마다 순환한다.
+    /// 도우미 목소리를 하나로 고정한다(Supertonic 화자 `F1–M5`). 비어 있거나 모르는 이름이면 세션마다 순환한다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub companion_voice: Option<String>,
-    /// 한국어를 읽는 엔진. 영어 듣기 모드가 아니면 모든 발화를 이 엔진으로 읽는다. 기본 qwen.
-    #[serde(default)]
-    pub korean_engine: crate::tts_engine::TtsEngine,
-    /// 영어 듣기 모드에서 영어 원문을 읽는 엔진. 기본 qwen.
-    #[serde(default)]
-    pub english_engine: crate::tts_engine::TtsEngine,
+    /// 한국어를 읽는 엔진. 영어 듣기 모드가 아니면 모든 발화를 이 엔진으로 읽는다. Supertonic만 지원한다.
+    #[serde(skip_deserializing)]
+    pub korean_engine: TtsEngine,
+    /// 영어 듣기 모드에서 영어 원문을 읽는 엔진. 기본 Kokoro.
+    #[serde(
+        default = "default_english_engine",
+        deserialize_with = "english_engine"
+    )]
+    pub english_engine: TtsEngine,
 }
 
 /// 2026-11-25 청취: 4는 이상한 소리, 5를 거쳐 사용자가 8(원래 값)로 되돌림. 첫 소리는 5보다 약 0.26초 늦다.
@@ -165,8 +169,24 @@ fn default_shadowing_ms() -> u64 {
     1800
 }
 
+fn default_english() -> bool {
+    true
+}
+
+fn default_english_engine() -> TtsEngine {
+    TtsEngine::Kokoro
+}
+
+fn english_engine<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TtsEngine, D::Error> {
+    // 이전 엔진을 선택했던 영어 설정도 영어 기본값으로 전환한다.
+    Ok(match String::deserialize(d)?.as_str() {
+        "supertonic" => TtsEngine::Supertonic,
+        _ => default_english_engine(),
+    })
+}
+
 fn default_english_voice() -> String {
-    "vivian".into()
+    default_english_engine().voices()[0].into()
 }
 
 fn default_english_speed() -> f64 {
@@ -245,15 +265,16 @@ impl Default for VoxConfiguration {
             english_bilingual: false,
             shadowing_ms: default_shadowing_ms(),
             permission_relay: false,
-            english: false,
+            english: default_english(),
             english_speed: default_english_speed(),
             english_voice: default_english_voice(),
             synthesis_steps: default_synthesis_steps(),
             prosody_punctuation: true,
             night_whisper: false,
-            companion_voice: None,
+            // 저장된 파일의 누락된 companionVoice는 기존 순환 설정이다. 새 설치에만 F1을 쓴다.
+            companion_voice: Some("F1".into()),
             korean_engine: Default::default(),
-            english_engine: Default::default(),
+            english_engine: default_english_engine(),
         }
     }
 }
@@ -350,10 +371,7 @@ impl VoxConfiguration {
     }
 
     pub fn load(url: &Path) -> Self {
-        std::fs::read(url)
-            .ok()
-            .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default()
+        Self::load_strict(url).unwrap_or_default()
     }
 
     /// 파일이 없으면 기본값을 돌려주고, 파일이 있는데 읽거나 JSON으로 해석하지 못하면 오류를 돌려준다.
@@ -365,8 +383,22 @@ impl VoxConfiguration {
             }
             Err(error) => return Err(ConfigurationCommandError::CorruptConfig(error.to_string())),
         };
-        serde_json::from_slice(&data)
-            .map_err(|error| ConfigurationCommandError::CorruptConfig(error.to_string()))
+        let mut config: Self = serde_json::from_slice(&data)
+            .map_err(|error| ConfigurationCommandError::CorruptConfig(error.to_string()))?;
+        if config.english_engine == TtsEngine::Kokoro {
+            config.english_voice = default_english_voice();
+        } else if config.english_voice != "rotate" {
+            config.english_voice = config
+                .english_engine
+                .resolve_voice(&config.english_voice)
+                .into();
+        }
+        config.companion_voice = config
+            .companion_voice
+            .as_deref()
+            .and_then(|voice| config.korean_engine.known_voice(voice))
+            .map(str::to_owned);
+        Ok(config)
     }
 
     pub fn save(&self, url: &Path) -> std::io::Result<()> {
@@ -440,8 +472,7 @@ pub enum BriefingSetting {
     Repeat(bool),
     Bilingual(bool),
     Shadowing(u64),
-    KoreanEngine(crate::tts_engine::TtsEngine),
-    EnglishEngine(crate::tts_engine::TtsEngine),
+    EnglishEngine(TtsEngine),
 }
 
 pub struct ConfigurationCommands;
@@ -473,19 +504,11 @@ impl ConfigurationCommands {
             BriefingSetting::Bilingual(on) => config.english_bilingual = on,
             BriefingSetting::Shadowing(ms) => config.shadowing_ms = ms,
             // 새 엔진에 없는 목소리는 순환으로 되돌려 화면에 쓸 수 없는 이름이 남지 않게 한다.
-            BriefingSetting::KoreanEngine(engine) => {
-                config.korean_engine = engine;
-                if config
-                    .companion_voice
-                    .as_deref()
-                    .is_some_and(|voice| !engine.voices().contains(&voice))
-                {
-                    config.companion_voice = None;
-                }
-            }
             BriefingSetting::EnglishEngine(engine) => {
                 config.english_engine = engine;
-                if !engine.voices().contains(&config.english_voice.as_str()) {
+                if let [only] = engine.voices() {
+                    config.english_voice = (*only).into();
+                } else if !engine.voices().contains(&config.english_voice.as_str()) {
                     config.english_voice = "rotate".into();
                 }
             }
@@ -622,30 +645,65 @@ impl ConfigurationCommands {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn engines_default_to_qwen_and_unknown_engine_keeps_the_file_readable() {
-        use crate::tts_engine::TtsEngine;
-        let config: VoxConfiguration =
-            serde_json::from_str(r#"{"koreanEngine":"nano","englishEngine":"ming"}"#).unwrap();
-        assert_eq!(config.korean_engine, TtsEngine::Qwen);
-        assert_eq!(config.english_engine, TtsEngine::Ming);
-        assert_eq!(VoxConfiguration::default().english_engine, TtsEngine::Qwen);
+    fn new_install_uses_english_and_f1_but_saved_korean_and_rotation_survive() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config.json");
+        let mut config = VoxConfiguration::load_strict(&path).unwrap();
+        assert!(config.english);
+        assert_eq!(config.companion_voice.as_deref(), Some("F1"));
+        config.english = false;
+        config.companion_voice = None;
+        config.save(&path).unwrap();
+        assert_eq!(VoxConfiguration::load_strict(&path).unwrap(), config);
+    }
+
+    #[test]
+    fn english_defaults_to_kokoro_and_explicit_settings_survive() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config.json");
+        for name in ["qwen", "ming"] {
+            let json = serde_json::json!({
+                "koreanEngine":name, "englishEngine":name, "englishVoice":"US_Emma",
+                "companionVoice":"ryan", "englishSpeed":0.95
+            });
+            std::fs::write(&path, json.to_string()).unwrap();
+            let config = VoxConfiguration::load_strict(&path).unwrap();
+            assert_eq!(config.korean_engine, TtsEngine::Supertonic);
+            assert_eq!(config.english_engine, TtsEngine::Kokoro);
+            assert_eq!(config.english_voice, "af_heart");
+            assert_eq!(config.companion_voice.as_deref(), Some("M1"));
+            assert_eq!(config.english_speed, 0.95);
+        }
+        std::fs::write(
+            &path,
+            r#"{"englishEngine":"supertonic","englishVoice":"M3","companionVoice":"X9"}"#,
+        )
+        .unwrap();
+        let config = VoxConfiguration::load(&path);
+        assert_eq!(config.companion_voice, None);
+        assert_eq!(config.english_voice, "M3");
+        for defaults in [
+            VoxConfiguration::default(),
+            serde_json::from_str("{}").unwrap(),
+        ] {
+            assert_eq!(defaults.korean_engine, TtsEngine::Supertonic);
+            assert_eq!(defaults.english_engine, TtsEngine::Kokoro);
+            assert_eq!(defaults.english_voice, "af_heart");
+            assert_eq!(defaults.english_speed, 0.9);
+        }
     }
 
     #[test]
     fn switching_engine_resets_a_voice_the_new_engine_does_not_have() {
-        use crate::tts_engine::TtsEngine;
         let home = tempfile::tempdir().unwrap();
         let apply = |setting| ConfigurationCommands::apply_briefing(setting, home.path()).unwrap();
-        apply(BriefingSetting::CompanionVoice(Some("ryan".into())));
-        apply(BriefingSetting::EnglishVoice("serena".into()));
-        let config = apply(BriefingSetting::KoreanEngine(TtsEngine::Supertonic));
-        assert_eq!(config.korean_engine, TtsEngine::Supertonic);
-        assert_eq!(config.companion_voice, None);
-        let config = apply(BriefingSetting::EnglishEngine(TtsEngine::Ming));
+        let config = apply(BriefingSetting::EnglishEngine(TtsEngine::Supertonic));
         assert_eq!(config.english_voice, "rotate");
-        apply(BriefingSetting::EnglishVoice("UK_George".into()));
-        let config = apply(BriefingSetting::EnglishEngine(TtsEngine::Ming));
-        assert_eq!(config.english_voice, "UK_George");
+        apply(BriefingSetting::EnglishVoice("M3".into()));
+        let config = apply(BriefingSetting::EnglishEngine(TtsEngine::Supertonic));
+        assert_eq!(config.english_voice, "M3");
+        let config = apply(BriefingSetting::EnglishEngine(TtsEngine::Kokoro));
+        assert_eq!(config.english_voice, "af_heart");
     }
 
     #[test]
@@ -658,10 +716,7 @@ mod tests {
         assert_eq!(parse("{}"), None);
         assert_eq!(parse(r#"{"companionVoice":"F3"}"#), Some("F3".to_string()));
         assert_eq!(parse(r#"{"companionVoice":"X9"}"#), None);
-        assert_eq!(
-            parse(r#"{"companionVoice":"US_James"}"#),
-            Some("US_James".to_string())
-        );
+        assert_eq!(parse(r#"{"companionVoice":"M1"}"#), Some("M1".to_string()));
         assert_eq!(parse(r#"{"companionVoice":""}"#), None);
     }
 

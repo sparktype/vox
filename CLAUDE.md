@@ -35,7 +35,7 @@ cargo build --release
 |------|-----|
 | 워크스페이스 | `vox-core`(lib) · `vox-tts`(lib, `MlxBackend`와 내장 `runtime/worker.py`·`requirements.lock`) · `vox`(bin) |
 | 플랫폼 | macOS 14+, arm64 (Apple Silicon, MLX) |
-| 버전 | `VoxVersion::CURRENT` = `0.14.0` (`CARGO_PKG_VERSION`, 태그 `v0.14.0`) |
+| 버전 | `VoxVersion::CURRENT` = `0.15.0` (`CARGO_PKG_VERSION`, 태그 `v0.15.0`) |
 | 환경변수 | `VOX_HOME` (직접 실행한 CLI의 홈 경로 기준, 기본 `~`. 런타임·모델 경로도 이 아래), `VOX_WORKER_FAKE=1` (워커가 모델 없이 결정적 사인파 청크를 내는 테스트용 가짜 모드), `HF_ENDPOINT` (모델을 미러에서 받을 때) |
 | 사용자 설치 | `brew install sparktype/tap/vox`(프리빌트 바이너리, 포뮬러는 `depends_on "uv"`) → `vox init`(런타임+모델, 첫 실행은 수 분과 수 GB, PyPI·Hugging Face 접근 필요) → `vox install`(호스트 배선, 모델은 받지 않음). 소스 빌드는 `cargo build --release` 뒤 같은 순서 |
 

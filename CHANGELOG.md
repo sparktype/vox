@@ -3,6 +3,16 @@
 이 프로젝트의 주요 변경 사항을 버전별로 기록합니다.
 형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/)를 따릅니다.
 
+## [0.15.0] - 2026-12-22
+
+### 변경
+- 새 설치에서 영어 듣기 모드를 켜고 Kokoro-82M BF16의 미국 영어 화자 `af_heart`를 0.90배속으로 사용합니다. 한국어는 Supertonic 3의 F1이 기본입니다.
+- Qwen과 Ming을 제거했습니다. 기존 두 모델의 설정은 영어에서 Kokoro로, 한국어에서 Supertonic으로 전환됩니다. 합성 실패 시 다른 모델로 전환하지 않습니다.
+- `vox ui`에서 언어 탭별로 `p`를 누르면 해당 언어를 미리 들을 수 있습니다. 좁은 화면의 탭 표시와 고정 화자 안내를 개선했습니다.
+
+### 업그레이드
+- `brew upgrade sparktype/tap/vox` 후 `vox init`으로 새 모델과 영어 발음 패키지를 준비하고 `vox install`로 연동을 갱신하세요. 기존 모델 파일은 자동 삭제하지 않습니다.
+
 ## [0.14.0] - 2026-12-18
 
 ### 추가
@@ -462,6 +472,7 @@
 - 단일 Swift 실행 파일이 Supertonic 3 모델 설치, 헤드리스 `LaunchAgent`, MCP `speak`/`install`, 호스트별 시작 훅·스킬 배선을 전부 담당합니다.
 - Homebrew 설치: `brew install sparktype/tap/chorus`, 이후 `chorus install` (0.0.2부터 `debrief`로 개명).
 
+[0.15.0]: https://github.com/sparktype/vox/compare/v0.14.0...v0.15.0
 [0.10.0]: https://github.com/sparktype/vox/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/sparktype/vox/compare/v0.8.4...v0.9.0
 [0.2.0]: https://github.com/sparktype/vox/compare/v0.1.3...v0.2.0

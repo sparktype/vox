@@ -135,7 +135,7 @@ impl EmbeddedTemplates {
                 "install",
                 Self::skill(
                     "vox-install",
-                    "Install or repair the vox daemon (Qwen3-TTS) and Grok MCP registration. Prefer MCP tool vox__install (search_tool/use_tool); else shell install --grok --repair.",
+                    "Install or repair the vox daemon (Supertonic and Kokoro) and Grok MCP registration. Prefer MCP tool vox__install (search_tool/use_tool); else shell install --grok --repair.",
                     &format!(
                         "## Preferred — MCP (when vox is already registered)\n\n\
 1. `search_tool` query: `vox install` (or `vox speak`)\n\
@@ -199,13 +199,13 @@ At the end of each user-visible turn, call speak **once**. Two short sentences i
 |-------|----------|--------|\n\
 | text | yes | ≤ 800 chars. Follow the current hook for explanation style and language. In bilingual mode use one English line followed by its Korean translation on a new line |\n\
 | phase | no | Default `final`. Only when the hook requests it, also use `start` for complex goals, `progress` for important changes, or `resume` after compaction. Include `session`, use main priority, omit decision intent |\n\
-| voice | no | Qwen3-TTS speaker (`sohee`, `ryan`, `aiden`, `serena`, `vivian`, `eric`, `dylan`, `ono_anna`, `uncle_fu`) or alias F1…M5 (default `sohee`/F1). On `lane=companion` the server uses the user's `companionVoice` if set, else one rotating voice per `session`, so omit it. Work lane uses this value |\n\
+| voice | no | Supertonic uses F1–F5 and M1–M5. Legacy aliases (`sohee`, `ryan`, `aiden`, `serena`, `vivian`, `eric`, `dylan`, `ono_anna`, `uncle_fu`) remain valid. Omit on `lane=companion` to use `companionVoice` or session rotation. English defaults to Kokoro `af_heart` |\n\
 | speed / volume | no | default 0.93 (0.7–2.0) / 0.85 (0.0–1.0) |\n\
 | session | no | Host session id from the hook; keeps the companion voice |\n\
 | lane | no | `companion` (default) / `work` (facts only, prefer `neutral`) |\n\
 | priority | no | `main` / `subagent` |\n\
-| emotion | no | `neutral`, `warm` (long work done), `focused` (mid-task), `concerned` (blocked or failing), `relieved` (a blocker clears), `tired` (rarely), `excited` (big win or breakthrough), `calm` (steady reassurance), `urgent` (needs immediate attention), `curious` (exploring or investigating) — delivered via Qwen3-TTS natural-language vocal style |\n\
-| tone | no | Companion lane only. Optional natural-language tone/style hint (≤ 200 chars), e.g., \"따뜻하고 경쾌하게\" or \"calm and reassuring\" |\n\
+| emotion | no | `neutral`, `warm` (long work done), `focused` (mid-task), `concerned` (blocked or failing), `relieved` (a blocker clears), `tired` (rarely), `excited` (big win or breakthrough), `calm` (steady reassurance), `urgent` (needs immediate attention), `curious` (exploring or investigating) |\n\
+| tone | no | Optional companion style hint (≤ 200 chars) retained for compatibility, e.g., \"따뜻하고 경쾌하게\" or \"calm and reassuring\" |\n\
 | intent | no | `decision`: the user must decide or approve before work continues. Plays through quiet/night/companion-off with a chime; mute still silences it. Main only |\n\n\
 Modes: focus = one sentence, quiet = one short sentence or silence, night = only `intent=decision`, muted = do not call speak. Claude/Codex hooks append the current mode; Grok gets it from the speak reply (`mode`, `muted`, `reason`) — follow it next turn.\n\n\
 Subagents **do not brief** the user, but speak once when their work is done: `priority=subagent`, `lane=work`, one fact.\n\n\
@@ -220,7 +220,7 @@ Controls: `vox ui` (settings), `vox skip [--all]`, `vox replay [n]`, `vox doctor
         let command = Self::shell_quote(&executable.to_string_lossy());
         let install_skill = Self::skill(
             "vox-install",
-            "Install or repair the vox daemon (Qwen3-TTS), MCP tools (speak/install), and Claude/Codex/Grok host wiring. Prefer MCP install tool when available.",
+            "Install or repair the vox daemon (Supertonic and Kokoro), MCP tools (speak/install), and Claude/Codex/Grok host wiring. Prefer MCP install tool when available.",
             &format!(
                 "## Preferred (when MCP already works)\n\n\
 Call MCP tool `install` on server `vox`:\n\n\
@@ -509,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn speak_and_install_skills_document_qwen3_speakers_emotions_and_tone() {
+    fn speak_and_install_skills_document_engines_emotions_and_tone() {
         let executable = Path::new("/Users/example/.local/bin/vox");
         for skill in [
             EmbeddedTemplates::grok_speak_skill_markdown(executable),
@@ -537,14 +537,18 @@ mod tests {
             }
             assert!(skill.contains("| tone |"), "missing tone field");
             assert!(skill.contains("≤ 200 chars"));
-            assert!(skill.contains("Qwen3-TTS"));
+            assert!(
+                skill.contains("Supertonic")
+                    && skill.contains("Kokoro")
+                    && skill.contains("af_heart")
+            );
         }
         for (_, install_skill) in EmbeddedTemplates::skills(executable)
             .into_iter()
             .chain(EmbeddedTemplates::grok_skills(executable))
             .filter(|(name, _)| *name == "install")
         {
-            assert!(install_skill.contains("Qwen3-TTS"));
+            assert!(install_skill.contains("Supertonic") && install_skill.contains("Kokoro"));
         }
     }
 

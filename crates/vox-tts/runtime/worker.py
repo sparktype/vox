@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# 로컬 TTS 추론 워커: Qwen3·Ming(mlx-audio), Supertonic(ONNX) (줄 단위 JSON 프로토콜 v2).
+# 로컬 TTS 추론 워커: Kokoro(mlx-audio), Supertonic(ONNX) (줄 단위 JSON 프로토콜 v2).
 import base64
 import collections
 import json
@@ -10,10 +10,10 @@ import struct
 import sys
 import threading
 
-SAMPLE_RATE = 24000
-OTHER_RATE = 44100  # Ming·Supertonic 출력
+KOKORO_RATE = 24000
+SUPERTONIC_RATE = 44100
 PROTOCOL = 2
-# Rust detect_language 값 → Ming·Supertonic 언어 코드.
+# Rust detect_language 값 → Supertonic 언어 코드.
 LANG_CODES = {"korean": "ko", "english": "en", "japanese": "ja", "chinese": "zh"}
 
 # stdout은 프로토콜 전용으로 복제해 두고, 라이브러리 출력(파이썬·C 모두)은 stderr로 돌린다.
@@ -39,7 +39,7 @@ def encode(samples):
 def fake_chunks(req):
     """결정적 사인파. 청크당 0.5초, 총 길이는 글자 수 * 0.1초(최소 한 청크). (pcm, 샘플레이트)를 낸다."""
     # numpy 없이 표준 라이브러리만 쓴다(테스트가 시스템 파이썬으로도 돌 수 있게).
-    rate = SAMPLE_RATE if (req.get("engine") or "qwen") == "qwen" else OTHER_RATE
+    rate = KOKORO_RATE if req.get("engine") == "kokoro" else SUPERTONIC_RATE
     total = max(rate // 2, int(len(req.get("text", "")) * 0.1 * rate))
     step = rate // 2
     for start in range(0, total, step):
@@ -47,21 +47,38 @@ def fake_chunks(req):
                for i in range(start, min(start + step, total))], rate
 
 
-def make_ming(model_dir):
-    from mlx_audio.tts.utils import load_model
-    import numpy as np
+def make_kokoro(model_dir):
+    import textwrap
 
-    model = load_model(model_dir)
+    import espeakng_loader
+    import mlx.core as mx
+    import numpy as np
+    from mlx_audio.tts.utils import load_model
+    from phonemizer.backend import EspeakBackend
+    from phonemizer.backend.espeak.wrapper import EspeakWrapper
+
+    # 영어 발음 사전과 화자 파일 모두 로컬에서 읽는다.
+    EspeakWrapper.set_library(espeakng_loader.get_library_path())
+    EspeakWrapper.set_data_path(espeakng_loader.get_data_path())
+    english = EspeakBackend(
+        "en-us", preserve_punctuation=True, with_stress=True, language_switch="remove-flags"
+    )
+    model = load_model(model_dir, model_type="kokoro")
+    voice = mx.load(os.path.join(model_dir, "voices", "af_heart.safetensors"))
+    styles = next(iter(voice.values()))
 
     def chunks(req):
-        # Ming은 목소리와 instruct를 함께 받지 않아 내장 목소리만 넘긴다. speed는 Ming이 무시한다.
-        for r in model.generate(
-            req["text"],
-            voice=req.get("voice") or "US_Emma",
-            lang_code=LANG_CODES.get(req.get("lang"), "en"),
-            stream=True,
-        ):
-            yield np.array(r.audio, dtype="<f4").tobytes(), model.sample_rate
+        phones = english.phonemize([req["text"]], strip=True)[0]
+        # eSpeak의 미국 영어 이중모음과 파찰음을 Kokoro 토큰으로 바꾼다.
+        for ipa, token in (("eɪ", "A"), ("aɪ", "I"), ("oʊ", "O"), ("aʊ", "W"),
+                           ("ɔɪ", "Y"), ("tʃ", "ʧ"), ("dʒ", "ʤ"), ("ɐ", "ə"),
+                           ("ɚ", "əɹ"), ("ɾ", "T"), ("ː", "")):
+            phones = phones.replace(ipa, token)
+        phones = "".join(p for p in phones if p in model.vocab)
+        # 앞뒤 특수 토큰을 제외한 음소 길이로 화자 스타일을 선택한다.
+        for part in textwrap.wrap(phones, width=min(model.context_length - 2, len(styles))):
+            audio = model(part, styles[len(part) - 1], speed=req.get("speed") or 1.0)
+            yield np.asarray(audio.astype(mx.float32), dtype="<f4").tobytes(), model.sample_rate
 
     return chunks
 
@@ -86,35 +103,11 @@ def make_supertonic(model_dir):
         # Supertonic은 문장 전체를 한 번에 돌려준다.
         yield np.asarray(wav, dtype="<f4").reshape(-1).tobytes(), tts.sample_rate
 
-    return chunks
-
-
-LOADERS = {"ming": make_ming, "supertonic": make_supertonic}
+    return chunks, tts.sample_rate
 
 
 class ModelMissing(Exception):
     pass
-
-
-def make_real_chunks(model_dir):
-    from mlx_audio.tts.utils import load_model
-    import numpy as np
-
-    model = load_model(model_dir)
-
-    def chunks(req):
-        for r in model.generate(
-            req["text"],
-            voice=req.get("voice") or "sohee",
-            instruct=req.get("instruct"),
-            lang_code=req.get("lang") or "korean",
-            speed=req.get("speed") or 1.0,
-            stream=True,
-            streaming_interval=2.0,
-        ):
-            yield np.array(r.audio, dtype="<f4").tobytes(), model.sample_rate
-
-    return chunks, model.sample_rate
 
 
 def serve(model_dir):
@@ -167,9 +160,9 @@ def serve(model_dir):
             import time
 
             time.sleep(float(os.environ.get("VOX_WORKER_FAKE_LOAD_SECONDS", "0")))  # 테스트용 로드 지연
-            chunks, rate, model = fake_chunks, SAMPLE_RATE, "fake"
+            chunks, rate, model = fake_chunks, SUPERTONIC_RATE, "fake"
         else:
-            chunks, rate = make_real_chunks(model_dir)
+            chunks, rate = make_supertonic(model_dir)
             model = os.path.basename(os.path.normpath(model_dir))
     except Exception as e:  # noqa: BLE001
         print(f"모델을 불러오지 못했습니다: {e!r}", file=sys.stderr)
@@ -179,18 +172,23 @@ def serve(model_dir):
 
     emit({"event": "ready", "protocol": PROTOCOL, "sample_rate": rate, "model": model})
 
-    loaded = {}  # qwen 외 엔진: 처음 쓸 때 올리고 계속 들고 있는다.
+    kokoro = None
 
     def chunks_for(req):
-        engine = req.get("engine") or "qwen"
-        if engine == "qwen" or chunks is fake_chunks:
+        nonlocal kokoro
+        engine = req.get("engine") or "supertonic"
+        if engine == "supertonic":
             return chunks
-        if engine not in loaded:
-            model_dir = req.get("model_dir")
-            if engine not in LOADERS or not model_dir or not os.path.isdir(model_dir):
+        if engine != "kokoro":
+            raise ModelMissing(engine)
+        if chunks is fake_chunks:
+            return chunks
+        if kokoro is None:
+            directory = req.get("model_dir")
+            if not directory or not os.path.isdir(directory):
                 raise ModelMissing(engine)
-            loaded[engine] = LOADERS[engine](model_dir)
-        return loaded[engine]
+            kokoro = make_kokoro(directory)
+        return kokoro
 
     while True:
         req = requests.get()

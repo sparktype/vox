@@ -228,8 +228,8 @@ impl McpJsonRpc {
                 "At the end of each user-visible turn, speak once: two short sentences — what changed, then the one next action. \
         Follow the hook's style and English instructions. Use optional start, progress or resume phases only when prompted. The agent writes the line. After code work, the next action names what the user must verify to keep code ownership. \
         Silence only if nothing new. \
-        lane=companion rotates one voice per session (pass session to keep it) or work uses the voice you pass; \
-        Qwen3-TTS renders companion vocal expression from emotion (10 moods), optional natural-language tone, and speed. \
+        Supertonic rotates companion voices per session. Pass session to keep the same voice. \
+        English defaults to Kokoro with the af_heart voice. \
         On Claude Code: mcp__vox__speak; on Grok: vox__speak (search_tool/use_tool). \
         Do not put HTML comments or JSON speech metadata in the assistant message body.",
             "inputSchema": {
@@ -238,7 +238,7 @@ impl McpJsonRpc {
                     "text": {"type": "string"},
                     "voice": {
                         "type": "string",
-                        "description": "Qwen3-TTS speaker (sohee, ryan, aiden, serena, vivian, eric, dylan, ono_anna, uncle_fu) or alias F1–M5 (omit on companion lane to use companionVoice or session rotation)",
+                        "description": "Supertonic F1–F5 or M1–M5, including legacy aliases such as sohee. Kokoro uses af_heart. Omit on the companion lane.",
                     },
                     "speed": {"type": "number", "description": "default 0.93"},
                     "volume": {"type": "number", "description": "default 0.85"},
@@ -265,7 +265,7 @@ impl McpJsonRpc {
                     },
                     "tone": {
                         "type": "string",
-                        "description": "Companion lane only. Optional natural-language delivery style (≤ 200 chars), e.g. '따뜻하고 경쾌하게' or 'calm and reassuring'. Combined with emotion and speed.",
+                        "description": "Companion lane only. Optional natural-language delivery style (≤ 200 chars), e.g. '따뜻하고 경쾌하게' or 'calm and reassuring'. Retained for compatibility.",
                     },
                     "session": {
                         "type": "string",
@@ -1307,6 +1307,7 @@ mod tests {
         assert!(description.contains("what changed"));
         assert!(description.contains("next action"));
         assert!(description.contains("ownership"));
+        assert!(description.contains("Supertonic") && description.contains("Kokoro"));
         assert!(!description.to_lowercase().contains("vox summarizes"));
     }
 

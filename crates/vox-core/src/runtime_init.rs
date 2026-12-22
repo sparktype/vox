@@ -7,9 +7,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// 모델 저장소 기본값. 한 곳에서만 바꾼다.
-pub const MLX_MODEL_REPO: &str = "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit";
-/// 받아 둔 스냅샷 커밋. bf16 전환은 청취 뒤 이 상수와 저장소만 바꾼다.
-pub const MLX_MODEL_REVISION: &str = "41d3337e8b7f2843a75841595fc14e4b9a7a4b96";
+pub const BASE_MODEL_REPO: &str = "Supertone/supertonic-3";
+/// Supertonic 패키지와 같은 고정 리비전.
+pub const BASE_MODEL_REVISION: &str = "724fb5abbf5502583fb520898d45929e62f02c0b";
 pub const PYTHON_VERSION: &str = "3.12";
 /// 내장 워커·잠금. `vox-tts/runtime`의 파일이 정본이다.
 pub const WORKER_SOURCE: &str = include_str!("../../vox-tts/runtime/worker.py");
@@ -17,7 +17,7 @@ pub const LOCK_SOURCE: &str = include_str!("../../vox-tts/runtime/requirements.l
 pub const WORKER_PROTOCOL: u64 = 2;
 /// 단계별 필요 여유 공간.
 pub const VENV_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-pub const MODEL_BYTES: u64 = 3 * 1024 * 1024 * 1024;
+pub const MODEL_BYTES: u64 = 1024 * 1024 * 1024;
 pub const REQUIRED_FREE_BYTES: u64 = VENV_BYTES + MODEL_BYTES;
 pub const ALREADY_READY_MESSAGE: &str = "이미 준비되어 있습니다.";
 pub const NOT_INITIALIZED_MESSAGE: &str = "먼저 `vox init`을 실행해 주세요.";
@@ -30,7 +30,7 @@ pub fn sha256_hex(text: &str) -> String {
 
 /// 모델이 준비됐다는 표지의 내용. 저장소와 리비전이 모두 맞아야 준비된 것으로 본다.
 fn model_marker() -> String {
-    format!("{MLX_MODEL_REPO}@{MLX_MODEL_REVISION}")
+    format!("{BASE_MODEL_REPO}@{BASE_MODEL_REVISION}")
 }
 
 #[derive(Debug, Clone)]
@@ -54,7 +54,7 @@ impl RuntimePaths {
             worker: root.join("worker.py"),
             lock: root.join("requirements.lock"),
             manifest: root.join("runtime.json"),
-            model_directory: settings.join("models/qwen3-tts-mlx"),
+            model_directory: settings.join("models/supertonic-3"),
             venv,
             root,
         }
@@ -80,8 +80,8 @@ impl RuntimeManifest {
             worker_sha256: sha256_hex(WORKER_SOURCE),
             lock_sha256: sha256_hex(LOCK_SOURCE),
             python: PYTHON_VERSION.to_string(),
-            model_repo: MLX_MODEL_REPO.to_string(),
-            model_revision: MLX_MODEL_REVISION.to_string(),
+            model_repo: BASE_MODEL_REPO.to_string(),
+            model_revision: BASE_MODEL_REVISION.to_string(),
         }
     }
 }
@@ -111,9 +111,11 @@ impl RuntimeState {
                 .as_ref()
                 .is_some_and(|m| m.python == PYTHON_VERSION),
             worker_current: file_matches(&paths.worker, &current.worker_sha256)
-                && manifest
-                    .as_ref()
-                    .is_some_and(|m| m.worker_sha256 == current.worker_sha256),
+                && manifest.as_ref().is_some_and(|m| {
+                    m.worker_sha256 == current.worker_sha256
+                        && m.model_repo == current.model_repo
+                        && m.model_revision == current.model_revision
+                }),
             lock_current: file_matches(&paths.lock, &current.lock_sha256)
                 && manifest
                     .as_ref()
@@ -259,6 +261,7 @@ impl Needs {
 }
 
 pub struct RuntimeInit<'a> {
+    home: PathBuf,
     paths: RuntimePaths,
     commands: &'a dyn RuntimeCommands,
 }
@@ -266,6 +269,7 @@ pub struct RuntimeInit<'a> {
 impl<'a> RuntimeInit<'a> {
     pub fn new(home: &Path, commands: &'a dyn RuntimeCommands) -> Self {
         RuntimeInit {
+            home: home.to_path_buf(),
             paths: RuntimePaths::for_home(home),
             commands,
         }
@@ -274,6 +278,29 @@ impl<'a> RuntimeInit<'a> {
     /// 어긋나거나 빠진 단계만 다시 하고, 마지막에는 항상 핸드셰이크한다.
     /// `repair`면 핸드셰이크 실패 시 venv를 지우고 처음부터 다시 만든 뒤 한 번 더 확인한다(모델은 이어받기).
     pub fn run(
+        &self,
+        repair: bool,
+        progress: &dyn Fn(&str),
+    ) -> Result<RuntimeInitOutcome, RuntimeInitError> {
+        use crate::tts_engine::TtsEngine;
+        let outcome = self.run_base(repair, progress)?;
+        let config =
+            crate::VoxConfiguration::load(&crate::VoxPaths::for_home(&self.home).config_url);
+        if config.english_engine == TtsEngine::Kokoro && !TtsEngine::Kokoro.model_ready(&self.home)
+        {
+            download_extra_model(
+                &self.home,
+                TtsEngine::Kokoro,
+                &self.paths,
+                self.commands,
+                progress,
+            )?;
+            return Ok(RuntimeInitOutcome::Prepared);
+        }
+        Ok(outcome)
+    }
+
+    fn run_base(
         &self,
         repair: bool,
         progress: &dyn Fn(&str),
@@ -401,10 +428,10 @@ impl<'a> RuntimeInit<'a> {
                         "-I".into(),
                         text(&paths.worker),
                         "download".into(),
-                        MLX_MODEL_REPO.into(),
+                        BASE_MODEL_REPO.into(),
                         text(&paths.model_directory),
                         "--revision".into(),
-                        MLX_MODEL_REVISION.into(),
+                        BASE_MODEL_REVISION.into(),
                     ]
                     .into_iter()
                     .chain(needs.force_download.then(|| "--force".to_string()))
@@ -431,7 +458,7 @@ impl<'a> RuntimeInit<'a> {
     }
 }
 
-/// UI에서 고른 모델 하나만 준비한다. 추가 모델도 기본 Qwen 런타임이 필요하다.
+/// UI에서 고른 모델 하나만 준비한다. 추가 모델도 기본 Supertonic 런타임이 필요하다.
 pub fn download_ui_model(
     home: &Path,
     engine: crate::tts_engine::TtsEngine,
@@ -440,9 +467,9 @@ pub fn download_ui_model(
 ) -> Result<(), RuntimeInitError> {
     let runtime = RuntimeInit::new(home, commands);
     if !RuntimeState::inspect(&runtime.paths).healthy() {
-        runtime.run(false, progress)?;
+        runtime.run_base(false, progress)?;
     }
-    if engine == crate::tts_engine::TtsEngine::Qwen || engine.model_ready(home) {
+    if engine == crate::tts_engine::TtsEngine::Supertonic || engine.model_ready(home) {
         return Ok(());
     }
     download_extra_model(home, engine, &runtime.paths, commands, progress)
@@ -468,6 +495,11 @@ fn download_extra_model(
         "{} 모델을 내려받고 있습니다. 몇 분 걸릴 수 있습니다.",
         engine.label()
     ));
+    // A partial download can restore missing files before verification has completed.
+    let marker = directory.join(MODEL_READY_MARKER);
+    if marker.exists() {
+        fs::remove_file(marker).map_err(|e| failed(e.to_string()))?;
+    }
     let model = engine.model();
     let text = |path: &Path| path.to_string_lossy().to_string();
     commands
@@ -489,7 +521,7 @@ fn download_extra_model(
         .map_err(|e| failed(e.to_string()))
 }
 
-/// `vox restart` 전에 설정에서 쓰는 qwen 외 엔진 중 모델이 없는 것을 받는다. 엔진마다 결과를 돌려준다.
+/// `vox restart` 전에 설정에서 쓰는 supertonic 외 엔진 중 모델이 없는 것을 받는다. 엔진마다 결과를 돌려준다.
 /// 런타임(venv)이 없으면 아무것도 하지 않는다(`vox init`이 먼저다). 데몬은 내려받지 않는다.
 pub fn download_selected_models(
     home: &Path,
@@ -506,7 +538,7 @@ pub fn download_selected_models(
     wanted.dedup();
     wanted
         .into_iter()
-        .filter(|engine| *engine != TtsEngine::Qwen && !engine.model_ready(home))
+        .filter(|engine| *engine != TtsEngine::Supertonic && !engine.model_ready(home))
         .map(|engine| {
             let result = download_extra_model(home, engine, &paths, commands, progress);
             (engine, result)
@@ -827,11 +859,11 @@ mod tests {
     }
 
     fn init(home: &Path, fake: &Fake) -> Result<RuntimeInitOutcome, RuntimeInitError> {
-        RuntimeInit::new(home, fake).run(false, &|_| {})
+        RuntimeInit::new(home, fake).run_base(false, &|_| {})
     }
 
     fn repair(home: &Path, fake: &Fake) -> Result<RuntimeInitOutcome, RuntimeInitError> {
-        RuntimeInit::new(home, fake).run(true, &|_| {})
+        RuntimeInit::new(home, fake).run_base(true, &|_| {})
     }
 
     /// 한 번 완전히 준비한 홈.
@@ -857,10 +889,64 @@ mod tests {
     }
 
     #[test]
-    fn ui_prepares_qwen_once_and_skips_a_healthy_runtime() {
+    fn fresh_init_downloads_default_english_and_rejects_invalid_snapshot() {
         let dir = home();
         let fake = Fake::ok();
-        download_ui_model(dir.path(), TtsEngine::Qwen, &fake, &|_| {}).unwrap();
+        let result = RuntimeInit::new(dir.path(), &fake).run(false, &|_| {});
+        assert!(
+            matches!(result, Err(RuntimeInitError::ModelDownloadFailed(error)) if error.contains("checksum mismatch"))
+        );
+        let model = TtsEngine::Kokoro.model();
+        let calls = fake.calls.borrow();
+        let (_, args) = calls.last().unwrap();
+        assert!(args.iter().any(|arg| arg == model.repo));
+        assert!(args.iter().any(|arg| arg == model.revision));
+        assert!(!TtsEngine::Kokoro.model_ready(dir.path()));
+    }
+
+    #[test]
+    fn upgrade_reuses_downloaded_models_and_updates_the_base_manifest() {
+        let (dir, paths) = prepared_home();
+        crate::tts_engine::fixture_ready_kokoro(dir.path());
+        edit_manifest(&paths, |m| {
+            m.model_repo = "legacy".into();
+            m.model_revision = "old".into();
+        });
+        let fake = Fake::ok();
+        let init = RuntimeInit::new(dir.path(), &fake);
+        assert_eq!(init.run(false, &|_| {}), Ok(RuntimeInitOutcome::Prepared));
+        assert_eq!(
+            init.run(false, &|_| {}),
+            Ok(RuntimeInitOutcome::AlreadyReady)
+        );
+        assert_eq!(fake.labels(), ["handshake", "handshake"]);
+        assert_eq!(
+            RuntimeManifest::load(&paths.manifest).unwrap().model_repo,
+            BASE_MODEL_REPO
+        );
+    }
+
+    #[test]
+    fn init_respects_explicit_english_engine() {
+        let dir = home();
+        let config = crate::VoxPaths::for_home(dir.path()).config_url;
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(config, r#"{"englishEngine":"supertonic"}"#).unwrap();
+        let fake = Fake::ok();
+        RuntimeInit::new(dir.path(), &fake)
+            .run(false, &|_| {})
+            .unwrap();
+        assert_eq!(
+            fake.labels().iter().filter(|s| *s == "py download").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn ui_prepares_supertonic_once_and_skips_a_healthy_runtime() {
+        let dir = home();
+        let fake = Fake::ok();
+        download_ui_model(dir.path(), TtsEngine::Supertonic, &fake, &|_| {}).unwrap();
         assert!(RuntimeState::inspect(&RuntimePaths::for_home(dir.path())).healthy());
         assert_eq!(
             fake.labels()
@@ -870,60 +956,57 @@ mod tests {
             1
         );
         let second = Fake::ok();
-        download_ui_model(dir.path(), TtsEngine::Qwen, &second, &|_| {}).unwrap();
+        download_ui_model(dir.path(), TtsEngine::Supertonic, &second, &|_| {}).unwrap();
         assert!(second.labels().is_empty());
     }
 
     #[test]
-    fn ui_downloads_only_the_requested_extra_model_once() {
+    fn ui_rejects_an_incomplete_extra_model_and_keeps_the_base_ready() {
         let (dir, _) = prepared_home();
         let fake = Fake::ok();
-        for _ in 0..2 {
-            download_ui_model(dir.path(), TtsEngine::Ming, &fake, &|_| {}).unwrap();
-        }
+        assert!(download_ui_model(dir.path(), TtsEngine::Kokoro, &fake, &|_| {}).is_err());
         assert_eq!(fake.labels(), ["py download"]);
-        assert!(TtsEngine::Ming.model_ready(dir.path()));
-        assert!(!TtsEngine::Supertonic.model_ready(dir.path()));
+        assert!(!TtsEngine::Kokoro.model_ready(dir.path()));
+        assert!(TtsEngine::Supertonic.model_ready(dir.path()));
     }
 
     #[test]
     fn ui_requires_a_working_base_runtime_before_downloading_extra_models() {
         let dir = home();
         let fake = Fake::ok().handshake_results(&[false]);
-        let result = download_ui_model(dir.path(), TtsEngine::Supertonic, &fake, &|_| {});
+        let result = download_ui_model(dir.path(), TtsEngine::Kokoro, &fake, &|_| {});
         assert!(matches!(result, Err(RuntimeInitError::HandshakeFailed(_))));
-        assert!(!TtsEngine::Supertonic.model_ready(dir.path()));
+        assert!(!TtsEngine::Kokoro.model_ready(dir.path()));
     }
 
     #[test]
     fn restart_downloads_only_selected_engines_without_a_ready_model() {
         let (dir, _) = prepared_home();
-        TtsEngine::Ming.mark_model_ready(dir.path()).unwrap();
         let fake = Fake::ok();
         let results = download_selected_models(
             dir.path(),
-            &engines(TtsEngine::Supertonic, TtsEngine::Ming),
+            &engines(TtsEngine::Supertonic, TtsEngine::Kokoro),
             &fake,
             &|_| {},
         );
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0].0, TtsEngine::Supertonic);
-        assert!(results[0].1.is_ok());
+        assert_eq!(results[0].0, TtsEngine::Kokoro);
+        assert!(results[0].1.is_err()); // Fake only writes a placeholder config.
         let args = fake.args_of("py download");
-        assert!(args.contains(&"Supertone/supertonic-3".to_string()));
-        assert!(args.contains(&TtsEngine::Supertonic.model().revision.to_string()));
+        assert!(args.contains(&TtsEngine::Kokoro.model().repo.to_string()));
+        assert!(args.contains(&TtsEngine::Kokoro.model().revision.to_string()));
         assert!(TtsEngine::Supertonic.model_ready(dir.path()));
     }
 
     #[test]
-    fn restart_downloads_nothing_for_qwen_or_without_a_runtime() {
+    fn restart_downloads_nothing_for_supertonic_or_without_a_runtime() {
         let (dir, _) = prepared_home();
         let fake = Fake::ok();
-        let qwen = engines(TtsEngine::Qwen, TtsEngine::Qwen);
-        assert!(download_selected_models(dir.path(), &qwen, &fake, &|_| {}).is_empty());
+        let supertonic = engines(TtsEngine::Supertonic, TtsEngine::Supertonic);
+        assert!(download_selected_models(dir.path(), &supertonic, &fake, &|_| {}).is_empty());
         let bare = home();
-        let ming = engines(TtsEngine::Ming, TtsEngine::Qwen);
-        assert!(download_selected_models(bare.path(), &ming, &fake, &|_| {}).is_empty());
+        let kokoro = engines(TtsEngine::Kokoro, TtsEngine::Supertonic);
+        assert!(download_selected_models(bare.path(), &kokoro, &fake, &|_| {}).is_empty());
         assert!(fake.labels().is_empty());
     }
 
@@ -932,16 +1015,16 @@ mod tests {
         let (dir, _) = prepared_home();
         let mut fake = Fake::ok();
         fake.fail_on = Some("py download");
-        let ming = engines(TtsEngine::Ming, TtsEngine::Qwen);
-        let results = download_selected_models(dir.path(), &ming, &fake, &|_| {});
+        let kokoro = engines(TtsEngine::Kokoro, TtsEngine::Supertonic);
+        let results = download_selected_models(dir.path(), &kokoro, &fake, &|_| {});
         assert!(matches!(
             results[0].1,
             Err(RuntimeInitError::ModelDownloadFailed(_))
         ));
-        assert!(!TtsEngine::Ming.model_ready(dir.path()));
+        assert!(!TtsEngine::Kokoro.model_ready(dir.path()));
         let mut cramped = Fake::ok();
         cramped.free = Some(1);
-        let results = download_selected_models(dir.path(), &ming, &cramped, &|_| {});
+        let results = download_selected_models(dir.path(), &kokoro, &cramped, &|_| {});
         assert!(matches!(
             results[0].1,
             Err(RuntimeInitError::DiskSpace { .. })
@@ -952,8 +1035,8 @@ mod tests {
     #[test]
     fn model_revision_is_pinned_to_a_commit_hash() {
         assert_eq!(
-            MLX_MODEL_REVISION,
-            "41d3337e8b7f2843a75841595fc14e4b9a7a4b96"
+            BASE_MODEL_REVISION,
+            "724fb5abbf5502583fb520898d45929e62f02c0b"
         );
     }
 
@@ -1001,20 +1084,20 @@ mod tests {
                 "-I",
                 &text(&paths.worker),
                 "download",
-                MLX_MODEL_REPO,
+                BASE_MODEL_REPO,
                 &text(&paths.model_directory),
                 "--revision",
-                MLX_MODEL_REVISION
+                BASE_MODEL_REVISION
             ]
         );
         assert_eq!(fs::read_to_string(&paths.worker).unwrap(), WORKER_SOURCE);
         assert_eq!(fs::read_to_string(&paths.lock).unwrap(), LOCK_SOURCE);
         let manifest = RuntimeManifest::load(&paths.manifest).unwrap();
-        assert_eq!(manifest.model_repo, MLX_MODEL_REPO);
-        assert_eq!(manifest.model_revision, MLX_MODEL_REVISION);
+        assert_eq!(manifest.model_repo, BASE_MODEL_REPO);
+        assert_eq!(manifest.model_revision, BASE_MODEL_REVISION);
         assert_eq!(manifest.worker_sha256, sha256_hex(WORKER_SOURCE));
         let marker = fs::read_to_string(paths.model_directory.join(MODEL_READY_MARKER)).unwrap();
-        assert!(marker.contains(MLX_MODEL_REVISION), "{marker}");
+        assert!(marker.contains(BASE_MODEL_REVISION), "{marker}");
         assert!(RuntimeState::inspect(&paths).healthy());
     }
 
@@ -1156,7 +1239,7 @@ mod tests {
         let (dir, paths) = prepared_home();
         fs::write(
             paths.model_directory.join(MODEL_READY_MARKER),
-            format!("{MLX_MODEL_REPO}@main"),
+            format!("{BASE_MODEL_REPO}@main"),
         )
         .unwrap();
         assert!(!RuntimeState::inspect(&paths).model_ready);

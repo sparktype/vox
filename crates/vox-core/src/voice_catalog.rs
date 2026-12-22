@@ -27,31 +27,8 @@ pub struct VoiceCatalog;
 
 static ALLOWED_VOICE_IDS: LazyLock<std::collections::HashSet<String>> = LazyLock::new(|| {
     [
-        "sohee",
-        "ryan",
-        "aiden",
-        "serena",
-        "vivian",
-        "uncle_fu",
-        "ono_anna",
-        "eric",
-        "dylan",
-        "F1",
-        "F2",
-        "F3",
-        "F4",
-        "F5",
-        "M1",
-        "M2",
-        "M3",
-        "M4",
-        "M5",
-        // Ming 내장 목소리(영어). 다른 엔진에서는 TtsEngine::resolve_voice가 가까운 목소리로 바꾼다.
-        "US_Emma",
-        "US_James",
-        "UK_George",
-        "UK_Charlotte",
-        "US_Stella",
+        "sohee", "ryan", "aiden", "serena", "vivian", "uncle_fu", "ono_anna", "eric", "dylan",
+        "F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5", "af_heart",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -426,8 +403,8 @@ mod tests {
     #[test]
     fn english_voice_keeps_any_engine_voice() {
         assert_eq!(
-            VoiceCatalog::english_companion_voice("UK_George", "ryan"),
-            "UK_George"
+            VoiceCatalog::english_companion_voice("af_heart", "ryan"),
+            "af_heart"
         );
         assert_eq!(
             VoiceCatalog::english_companion_voice("serena", "ryan"),
@@ -825,8 +802,9 @@ mod tests {
     }
 
     #[test]
-    fn allowed_voice_ids_includes_qwen_speakers_and_legacy_aliases() {
+    fn allowed_voice_ids_includes_legacy_aliases_and_engine_voices() {
         let allowed = VoiceCatalog::allowed_voice_ids();
+        assert!(!allowed.contains("US_Emma"));
         for voice in [
             "sohee", "ryan", "aiden", "serena", "vivian", "uncle_fu", "ono_anna", "eric", "dylan",
             "F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5",

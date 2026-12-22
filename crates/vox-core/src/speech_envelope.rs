@@ -131,10 +131,10 @@ mod tests {
     }
 
     #[test]
-    fn accepts_qwen_speakers_and_legacy_aliases() {
+    fn accepts_legacy_aliases_and_engine_voices() {
         for voice in [
             "sohee", "ryan", "aiden", "serena", "vivian", "uncle_fu", "ono_anna", "eric", "dylan",
-            "F1", "F5", "M1", "M5",
+            "F1", "F5", "M1", "M5", "af_heart",
         ] {
             let envelope = SpeechEnvelope {
                 v: 1,

@@ -1,5 +1,5 @@
 // MLX 추론 워커(worker.py)를 자식 프로세스로 띄워 합성하는 TtsBackend
-use crate::text_prep::{clean_chunk, detect_language, resolve_speaker};
+use crate::text_prep::{clean_chunk, detect_language};
 use crate::text_splitter::TextSplitter;
 use serde_json::{json, Value};
 use std::fs::OpenOptions;
@@ -38,7 +38,7 @@ pub struct MlxWorkerCommand {
     pub request_timeout: Duration,
     /// 워커 stderr를 이어 쓸 파일. `None`이면 읽어서 버린다.
     pub log_path: Option<PathBuf>,
-    /// 모델이 준비된 qwen 외 엔진과 그 모델 폴더. 없는 엔진은 qwen으로 읽는다.
+    /// 추가 엔진과 준비된 모델 폴더.
     pub engine_dirs: Vec<(TtsEngine, PathBuf)>,
 }
 
@@ -426,7 +426,7 @@ impl TtsBackend for MlxBackend {
         instruct: Option<&str>,
         sink: &mut dyn FnMut(PcmBuffer) -> bool,
     ) -> Result<(), TtsBackendError> {
-        self.synthesize_sentences_on(TtsEngine::Qwen, text, voice, speed, instruct, sink)
+        self.synthesize_sentences_on(TtsEngine::Supertonic, text, voice, speed, instruct, sink)
     }
 
     fn synthesize_sentences_on(
@@ -447,19 +447,12 @@ impl TtsBackend for MlxBackend {
             .iter()
             .find(|(engine, _)| *engine == requested)
             .map(|(_, dir)| dir.display().to_string());
-        // 모델이 준비되지 않은 엔진은 처음부터 qwen으로 읽는다.
-        let engine = if model_dir.is_some() {
-            requested
-        } else {
-            TtsEngine::Qwen
-        };
-        // qwen을 직접 고른 요청은 지금처럼 모르는 목소리를 실패로 본다. 대체로 온 qwen은 가까운 목소리로 바꾼다.
-        let speaker = if requested == TtsEngine::Qwen {
-            resolve_speaker(voice).map_err(|_| TtsBackendError::SynthesisFailed)?
-        } else {
-            engine.resolve_voice(voice)
-        };
-        let fallback_speaker = TtsEngine::Qwen.resolve_voice(voice);
+        if (requested == TtsEngine::Kokoro && model_dir.is_none())
+            || !vox_core::VoiceCatalog::allowed_voice_ids().contains(voice)
+        {
+            return Err(TtsBackendError::SynthesisFailed);
+        }
+        let speaker = requested.resolve_voice(voice);
         let lang = detect_language(&cleaned);
         let instruct = instruct.map(str::trim).filter(|v| !v.is_empty());
         // clean_chunk가 줄바꿈을 공백으로 합치므로 분할은 원문에서 한다.
@@ -474,7 +467,6 @@ impl TtsBackend for MlxBackend {
             // 죽은 워커는 문장마다 한 번만 다시 띄운다. 그 문장의 소리가 이미 나갔다면 중복 재생을 피하려 재시도하지 않는다.
             let mut emitted = false;
             let mut finished = None;
-            let mut route = (engine, speaker);
             for attempt in 0..2 {
                 if slot.is_none() {
                     match Self::spawn_checked(&self.cmd, &self.backoff, &self.clock) {
@@ -483,28 +475,17 @@ impl TtsBackend for MlxBackend {
                     }
                 }
                 let worker = slot.as_mut().expect("worker ensured above");
-                let mut outcome = Err(Fail::Reported);
-                // 다른 엔진이 실패하면 아직 소리가 나가지 않은 문장을 qwen으로 한 번 다시 읽는다.
-                for _ in 0..2 {
-                    worker.next_id += 1;
-                    let id = worker.next_id;
-                    let mut request = json!({
-                        "op": "synthesize", "id": id, "text": sentence, "voice": route.1,
-                        "instruct": instruct, "speed": speed, "lang": lang,
-                        "engine": route.0.as_str(),
-                    });
-                    if route.0 != TtsEngine::Qwen {
-                        request["model_dir"] = json!(model_dir);
-                    }
-                    outcome = self.run(worker, &request, id, !starts_sentence, &mut emitted, sink);
-                    if !matches!(outcome, Err(Fail::Reported))
-                        || route.0 == TtsEngine::Qwen
-                        || emitted
-                    {
-                        break;
-                    }
-                    route = (TtsEngine::Qwen, fallback_speaker);
+                worker.next_id += 1;
+                let id = worker.next_id;
+                let mut request = json!({
+                    "op": "synthesize", "id": id, "text": sentence, "voice": speaker,
+                    "instruct": instruct, "speed": speed, "lang": lang,
+                    "engine": requested.as_str(),
+                });
+                if let Some(dir) = &model_dir {
+                    request["model_dir"] = json!(dir);
                 }
+                let outcome = self.run(worker, &request, id, !starts_sentence, &mut emitted, sink);
                 match outcome {
                     Ok(keep_going) => {
                         finished = Some(keep_going);
@@ -517,10 +498,6 @@ impl TtsBackend for MlxBackend {
                         Self::record_failure(&mut state, &self.clock);
                         if emitted || attempt == 1 {
                             break;
-                        }
-                        // 다른 엔진이 워커를 죽였다면 다시 띄운 워커에서는 qwen으로 읽는다.
-                        if route.0 != TtsEngine::Qwen {
-                            route = (TtsEngine::Qwen, fallback_speaker);
                         }
                     }
                 }
@@ -621,12 +598,12 @@ while True:
             os._exit(1)
     if mode == "silent":
         continue
-    if mode == "crash_always" or (mode == "crash_unless_qwen" and req.get("engine") != "qwen"):
+    if mode == "crash_always":
         os._exit(1)
     if mode == "crash_once" and not os.path.exists(state):
         open(state, "w").write("x")
         os._exit(1)
-    if mode == "error" or (mode == "error_unless_qwen" and req.get("engine") != "qwen"):
+    if mode == "error":
         out({"event": "error", "id": i, "code": "boom", "message": "x"})
         continue
     if mode == "rate44":
@@ -948,7 +925,7 @@ while True:
             .unwrap();
         let line = std::fs::read_to_string(&dir0).unwrap();
         let v: Value = serde_json::from_str(line.lines().next().unwrap()).unwrap();
-        assert_eq!(v["voice"], "sohee");
+        assert_eq!(v["voice"], "F1");
         assert_eq!(v["lang"], "english");
         assert_eq!(v["speed"], 1.2);
         assert_eq!(v["instruct"], "calm");
@@ -968,73 +945,48 @@ while True:
         let _ = std::fs::remove_file(&log);
         let (b, dir) = backend("route", "normal", &[("REQ_LOG", &log)]);
         let mut cmd = Arc::try_unwrap(b.cmd).unwrap();
-        cmd.engine_dirs.push((TtsEngine::Ming, dir.join("ming")));
+        cmd.engine_dirs
+            .push((TtsEngine::Kokoro, dir.join("kokoro")));
         let b = MlxBackend::new(cmd);
-        b.synthesize_sentences_on(TtsEngine::Ming, "hello", "ryan", 1.0, None, &mut |_| true)
+        b.synthesize_sentences_on(TtsEngine::Kokoro, "hello", "ryan", 1.0, None, &mut |_| true)
             .unwrap();
         let request = &first_requests(&log)[0];
-        assert_eq!(request["engine"], "ming");
-        assert_eq!(request["voice"], "US_James");
-        assert_eq!(request["model_dir"], dir.join("ming").display().to_string());
+        assert_eq!(request["engine"], "kokoro");
+        assert_eq!(request["voice"], "af_heart");
+        assert_eq!(
+            request["model_dir"],
+            dir.join("kokoro").display().to_string()
+        );
     }
 
     #[test]
-    fn engine_without_a_ready_model_reads_with_qwen() {
-        let log = std::env::temp_dir().join(format!("vox-mlx-unready-{}.log", std::process::id()));
-        let _ = std::fs::remove_file(&log);
-        let (b, _d) = backend("unready", "normal", &[("REQ_LOG", &log)]);
-        b.synthesize_sentences_on(TtsEngine::Supertonic, "hello", "F2", 1.0, None, &mut |_| {
-            true
-        })
-        .unwrap();
-        let request = &first_requests(&log)[0];
-        assert_eq!(request["engine"], "qwen");
-        assert_eq!(request["voice"], "serena");
-    }
-
-    #[test]
-    fn failing_engine_rereads_the_sentence_with_qwen() {
-        let log = std::env::temp_dir().join(format!("vox-mlx-fallback-{}.log", std::process::id()));
-        let _ = std::fs::remove_file(&log);
-        let (b, dir) = backend("fallback", "error_unless_qwen", &[("REQ_LOG", &log)]);
-        let mut cmd = Arc::try_unwrap(b.cmd).unwrap();
-        cmd.engine_dirs.push((TtsEngine::Ming, dir.join("ming")));
-        let b = MlxBackend::new(cmd);
-        let mut got = 0;
-        b.synthesize_sentences_on(TtsEngine::Ming, "hello", "ryan", 1.0, None, &mut |_| {
-            got += 1;
-            true
-        })
-        .unwrap();
-        let engines: Vec<_> = first_requests(&log)
-            .iter()
-            .map(|r| r["engine"].as_str().unwrap().to_string())
-            .collect();
-        assert_eq!(engines, ["ming", "qwen"]);
-        assert!(got > 0);
-    }
-
-    #[test]
-    fn engine_that_kills_the_worker_falls_back_to_qwen() {
-        let log = std::env::temp_dir().join(format!("vox-mlx-crash-{}.log", std::process::id()));
-        let _ = std::fs::remove_file(&log);
-        let (b, dir) = backend("crashengine", "crash_unless_qwen", &[("REQ_LOG", &log)]);
-        let mut cmd = Arc::try_unwrap(b.cmd).unwrap();
-        cmd.engine_dirs
-            .push((TtsEngine::Supertonic, dir.join("st")));
-        let b = MlxBackend::new(cmd);
-        let mut got = 0;
-        b.synthesize_sentences_on(TtsEngine::Supertonic, "hello", "F1", 1.0, None, &mut |_| {
-            got += 1;
-            true
-        })
-        .unwrap();
-        assert!(got > 0);
-        let engines: Vec<_> = first_requests(&log)
-            .iter()
-            .map(|r| r["engine"].as_str().unwrap().to_string())
-            .collect();
-        assert_eq!(engines, ["supertonic", "qwen"]);
+    fn kokoro_never_switches_engines() {
+        for mode in ["missing", "error", "crash_always"] {
+            let name = format!("kokoro-{mode}");
+            let log = std::env::temp_dir().join(format!("vox-{name}-{}.log", std::process::id()));
+            let _ = std::fs::remove_file(&log);
+            let (b, dir) = backend(&name, mode, &[("REQ_LOG", &log)]);
+            let mut cmd = Arc::try_unwrap(b.cmd).unwrap();
+            if mode != "missing" {
+                cmd.engine_dirs
+                    .push((TtsEngine::Kokoro, dir.join("kokoro")));
+            }
+            let b = MlxBackend::new(cmd);
+            assert!(b
+                .synthesize_sentences_on(TtsEngine::Kokoro, "hello", "ryan", 0.9, None, &mut |_| {
+                    true
+                })
+                .is_err());
+            if mode == "missing" {
+                assert!(!log.exists());
+            } else {
+                let requests = first_requests(&log);
+                assert!(!requests.is_empty());
+                assert!(requests
+                    .iter()
+                    .all(|r| r["engine"] == "kokoro" && r["voice"] == "af_heart"));
+            }
+        }
     }
 
     #[test]
@@ -1139,7 +1091,7 @@ while True:
         assert!(!chunks.is_empty());
         assert!(chunks
             .iter()
-            .all(|b| b.sample_rate == 24_000.0 && b.channels == 1));
+            .all(|b| b.sample_rate == 44_100.0 && b.channels == 1));
         let seconds: f64 = chunks
             .iter()
             .map(|b| b.samples.len() as f64 / b.sample_rate)
@@ -1157,23 +1109,16 @@ while True:
         let mut cmd = MlxWorkerCommand::new("python3".into(), worker, "/nonexistent".into());
         cmd.envs.push(("VOX_WORKER_FAKE".into(), "1".into()));
         cmd.engine_dirs
-            .push((TtsEngine::Supertonic, "/nonexistent-st".into()));
+            .push((TtsEngine::Kokoro, "/nonexistent-kokoro".into()));
         let backend = MlxBackend::new(cmd);
         let mut rates = Vec::new();
         backend
-            .synthesize_sentences_on(
-                TtsEngine::Supertonic,
-                "가나다",
-                "F1",
-                1.0,
-                None,
-                &mut |b| {
-                    rates.push(b.sample_rate);
-                    true
-                },
-            )
+            .synthesize_sentences_on(TtsEngine::Kokoro, "가나다", "F1", 1.0, None, &mut |b| {
+                rates.push(b.sample_rate);
+                true
+            })
             .unwrap();
-        assert!(!rates.is_empty() && rates.iter().all(|r| *r == 44_100.0));
+        assert!(!rates.is_empty() && rates.iter().all(|r| *r == 24_000.0));
     }
 
     #[test]

@@ -513,13 +513,13 @@ mod tests {
     }
 
     #[test]
-    fn companion_playback_keeps_a_fixed_ming_voice() {
+    fn companion_playback_keeps_a_fixed_kokoro_voice() {
         let diagnostics = crate::diagnostics::Diagnostics::new(Path::new("/tmp/vox-speak-unused"));
         let sink = RecordingSink::new(false);
         let arguments = McpSpeakArguments::new("안녕".to_string(), "F1".to_string(), 0.93, 0.85);
-        let result = McpSpeakTool::execute(&arguments, &sink, &diagnostics, Some("US_Emma"));
+        let result = McpSpeakTool::execute(&arguments, &sink, &diagnostics, Some("af_heart"));
         assert!(!result.is_error);
-        assert_eq!(sink.recorded().last().unwrap().envelope.voice, "US_Emma");
+        assert_eq!(sink.recorded().last().unwrap().envelope.voice, "af_heart");
     }
 
     #[test]
@@ -823,7 +823,7 @@ mod tests {
     }
 
     #[test]
-    fn execute_forwards_tone_and_qwen_speaker_and_rejects_invalid_tone() {
+    fn execute_forwards_tone_and_legacy_speaker_and_rejects_invalid_tone() {
         let home = temporary_home();
         let diagnostics = crate::diagnostics::Diagnostics::new(&home);
         let sink = RecordingSink::new(false);
