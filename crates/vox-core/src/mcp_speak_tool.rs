@@ -1,7 +1,7 @@
 // MCP speak 도구 인자 파싱·검증·UDS 제출
 use crate::daemon_control::DaemonReply;
 use crate::speech_emotion::{EmotionProsody, SpeechEmotion};
-use crate::speech_envelope::SpeechEnvelope;
+use crate::speech_envelope::{EnvelopeError, SpeechEnvelope};
 use crate::speech_lane::SpeechLane;
 use crate::speech_request::{SpeechPriority, SpeechRequest};
 use crate::voice_catalog::VoiceCatalog;
@@ -116,7 +116,7 @@ impl McpSpeakTool {
         let decision = Self::optional_intent(object.get("intent"))?
             && matches!(priority, SpeechPriority::Main);
         let phase = match object.get("phase") {
-            None => BriefingPhase::Final,
+            None | Some(Value::Null) => BriefingPhase::Final,
             Some(value) => serde_json::from_value(value.clone())
                 .map_err(|_| CommandError::Usage("invalid speak phase".into()))?,
         };
@@ -163,17 +163,14 @@ impl McpSpeakTool {
         admit: impl FnOnce() -> bool,
     ) -> Result<Option<DaemonReply>, McpToolCallResult> {
         // EmotionProsody::apply가 값을 클램프하기 전에 원본 speed/volume 범위를 먼저 검증한다.
-        if !arguments.speed.is_finite()
-            || !(0.7..=2.0).contains(&arguments.speed)
-            || !arguments.volume.is_finite()
-            || !(0.0..=1.0).contains(&arguments.volume)
-        {
-            return Err(McpToolCallResult::error("잘못된 speak 인자입니다."));
+        if !(0.7..=2.0).contains(&arguments.speed) {
+            return Err(Self::envelope_error(EnvelopeError::InvalidSpeed));
+        }
+        if !(0.0..=1.0).contains(&arguments.volume) {
+            return Err(Self::envelope_error(EnvelopeError::InvalidVolume));
         }
         if let Some(tone) = arguments.tone.as_deref() {
-            if crate::speech_envelope::validate_tone(tone).is_err() {
-                return Err(McpToolCallResult::error("잘못된 speak 인자입니다."));
-            }
+            crate::speech_envelope::validate_tone(tone).map_err(Self::envelope_error)?;
         }
         // work 레인은 음성 바이어스로 중립적인 어조를 선호한다 (설계 §8.3).
         let emotion_for_prosody = if matches!(arguments.lane, SpeechLane::Work) {
@@ -191,9 +188,7 @@ impl McpSpeakTool {
             speed,
             volume,
         };
-        if envelope.validate().is_err() {
-            return Err(McpToolCallResult::error("잘못된 speak 인자입니다."));
-        }
+        envelope.validate().map_err(Self::envelope_error)?;
         // 유효하지 않은 요청은 시작·진행 알림의 전송 기회를 소모하지 않는다.
         if !admit() {
             return Ok(None);
@@ -235,6 +230,25 @@ impl McpSpeakTool {
                 })
             }
         }
+    }
+
+    /// 에이전트가 스스로 고쳐 다시 부를 수 있게 무엇이 틀렸는지 알려 준다.
+    pub(crate) fn envelope_error(error: EnvelopeError) -> McpToolCallResult {
+        let reason = match error {
+            EnvelopeError::UnsupportedVersion => "지원하지 않는 버전입니다.",
+            EnvelopeError::InvalidText => {
+                "text는 1~800자여야 하고 줄바꿈 외 제어 문자(탭 등)를 쓸 수 없습니다."
+            }
+            EnvelopeError::InvalidVoice => {
+                "voice를 찾을 수 없습니다. 생략하거나 프리셋 이름 또는 custom:<이름>을 써 주세요."
+            }
+            EnvelopeError::InvalidSpeed => "speed는 0.7~2.0이어야 합니다.",
+            EnvelopeError::InvalidVolume => "volume은 0.0~1.0이어야 합니다.",
+            EnvelopeError::InvalidTone => {
+                "tone은 200자 이하여야 하고 제어 문자를 쓸 수 없습니다."
+            }
+        };
+        McpToolCallResult::error(format!("잘못된 speak 인자입니다. {reason}"))
     }
 
     pub(crate) fn receipt_fields(reply: Option<DaemonReply>) -> Value {
@@ -852,5 +866,21 @@ mod tests {
         assert!(rejected.is_error);
         assert_eq!(sink.recorded().len(), 1);
         fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn null_phase_means_final_like_other_optional_arguments() {
+        let arguments = json!({"text": "끝", "phase": null});
+        let parsed = McpSpeakTool::parse_arguments(arguments.as_object().unwrap()).unwrap();
+        assert_eq!(parsed.phase, BriefingPhase::Final);
+    }
+
+    #[test]
+    fn envelope_errors_name_the_argument_to_fix() {
+        let error = |text: &str| {
+            McpSpeakTool::envelope_error(SpeechEnvelope::validate_text(text).unwrap_err()).message
+        };
+        assert!(error(&"가".repeat(801)).contains("800자"));
+        assert!(error("a\tb").contains("제어 문자"));
     }
 }

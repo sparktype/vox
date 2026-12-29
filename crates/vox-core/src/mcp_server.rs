@@ -687,12 +687,10 @@ where
             McpTool::Speak => match McpSpeakTool::parse_arguments(arguments) {
                 Ok(mut parsed) => {
                     // 프로젝트 레이블을 붙이기 전에 원본 텍스트를 먼저 검증한다(빈 텍스트 통과·800자 초과 거부 방지).
-                    if crate::speech_envelope::SpeechEnvelope::validate_text(&parsed.text).is_err()
+                    if let Err(error) =
+                        crate::speech_envelope::SpeechEnvelope::validate_text(&parsed.text)
                     {
-                        return McpToolCallResult {
-                            is_error: true,
-                            message: "잘못된 speak 인자입니다.".to_string(),
-                        };
+                        return McpSpeakTool::envelope_error(error);
                     }
                     let paths = crate::paths::VoxPaths::for_home(&self.home);
                     let (effective, restriction) =
@@ -900,7 +898,7 @@ where
             return McpToolCallResult::error("다시 들을 대화의 세션 ID를 지정해 주세요.");
         };
         let count = match arguments.get("count") {
-            None => 1,
+            None | Some(Value::Null) => 1,
             Some(value) => match value.as_u64() {
                 Some(count) if (1..=u64::from(Control::MAXIMUM_REPLAY)).contains(&count) => {
                     count as u8
