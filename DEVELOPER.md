@@ -123,7 +123,7 @@ No HTML comments or speech JSON in the chat body. Each user-visible turn is one 
 Policy (`ModePolicy::admit`):
 
 - **mute** rejects all speech
-- **`companion_enabled == false`** (General tab in `vox ui`) rejects `lane=companion`; work lane still plays
+- **`companion_enabled == false`** (General in `vox ui`) rejects `lane=companion`; work lane still plays
 - **focus / quiet / night** reject `priority=subagent`
 - **quiet / night** apply volume ceilings (0.45 / 0.20)
 - **work** lane forces neutral emotion for prosody

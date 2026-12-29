@@ -100,3 +100,10 @@
 ## 2026-12-17 도우미 목소리 CLI
 - [x] `vox voice <이름|rotate|list>`·`vox voice preview <이름>`(실패 테스트 → 구현), `vox status` 도우미 목소리 줄
 - [ ] 실기기: preview 청취(데몬 재시작 후)
+
+## 2026-12-29 안정성 점검과 vox ui 통합 개편
+- [x] 전체 코드 읽기, 의심 지점 재현(실제 모델·launchd PATH 포함)
+- [x] 버그 수정과 회귀 테스트(참조 음성, 낭독 전처리, 오디오 스트림, 심볼릭 링크, 중복 오류, MCP null)
+- [x] vox ui: 섹션 재구성, 선택 창, 검색, 문제 안내, 화면 안 실행, 빠진 설정 6개
+- [x] cargo test / clippy -D warnings / release 빌드
+- [ ] 실기기: 새 바이너리로 `vox ui`에서 재시작·설치 실행, m4a 참조 음성 청취

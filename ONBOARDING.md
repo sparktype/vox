@@ -53,7 +53,7 @@ vox install --repair
 
 ```sh
 vox status [--line]
-vox ui                          # all settings: Daemon, General, Briefing, Voice, English tabs (Tab to switch, arrows change, r restart, i install, q close)
+vox ui                          # all settings: General, Voice, English, Briefing, System (/ search, f fix, m mute, s skip, ? keys, q close)
 vox session off|on|list|clear   # mute only the chat that sends the next prompt within 5 minutes
 vox skip [--all]
 vox replay [n]
@@ -66,10 +66,10 @@ vox restart
 ```
 
 - **Mode** — `normal` (default); `focus` / `quiet` / `night` suppress `priority=subagent`; quiet/night also lower volume ceilings; `verbose` includes subagent speech
-- **Mute** — pause or restore speech (`vox ui`, General tab)
+- **Mute** — pause or restore speech (`vox ui`, General, or press `m`). Turning it on also stops current and queued speech
 - **Companion voice** — turns companion-lane speech on or off in `vox ui` (work lane still plays when mute is off). The old setting commands (`vox mute`, `vox mode`, `vox companion`, `vox dnd`, `vox mic`, `vox voice`, `vox briefing`, `vox english`) now print “이 설정은 vox ui에서 바꿔 주세요.” and exit 64
 - **skip / replay** — `skip` stops the current utterance (`--all` also clears the queue); submitting a new prompt in Claude, Codex, or Grok automatically drops that session’s earlier companion briefing (decision waits, notices, and other sessions stay); a Grok `StopCancelled` with `user_interrupt` does the same; `replay [n]` replays the last n played utterances (1–10, oldest first; memory only)
-- **Earcons** — short tones before decision, attention, failure, and done notices. Set `"earcons": false` in `config.json` to turn them off; mute silences them too
+- **Earcons** — short tones before decision, attention, failure, and done notices. Turn them off with **Sound cues** in `vox ui`; mute silences them too
 - **doctor** — diagnostics, including MCP wiring and socket reachability. The first matching recovery is `vox init` (voice runtime not ready), `vox install --repair`, `vox restart`, or `vox start`
 - **start / stop / restart** — bootstrap an existing LaunchAgent, disable and bootout it (keeping the binary and plist), or restart the daemon
 
@@ -81,12 +81,13 @@ Settings live in `~/.vox/config.json`, and downloaded models live in `~/.vox/mod
 
 | Key | Where |
 | --- | --- |
-| `english`, `muted`, `mode`, `companionEnabled`, `nightWhisper`, `dndSync`, `micSync` | `vox ui` General tab |
-| `briefingStyle`, `briefingStart`, `briefingResume`, `progressIntervalSeconds` | `vox ui` Briefing tab |
-| `companionVoice`, `emotionMode`, `speechSpeed`, `synthesisSteps` | `vox ui` Voice tab |
-| `englishVoice`, `englishSpeed`, `englishLevel`, `englishTerms`, `englishRepeat`, `englishBilingual`, `shadowingMs` | `vox ui` English tab |
+| `english`, `muted`, `mode`, `companionEnabled`, `earcons`, `nightWhisper`, `dndSync`, `micSync` | `vox ui` General |
+| `briefingStyle`, `briefingStart`, `briefingResume`, `progressIntervalSeconds`, `briefingReminder`, `longTurnSeconds`, `sessionLabel`, `teamNotices` | `vox ui` Briefing |
+| `permissionRelay` | `vox ui` System |
+| `companionVoice`, `emotionMode`, `speechSpeed`, `synthesisSteps` | `vox ui` Voice |
+| `englishVoice`, `englishSpeed`, `englishLevel`, `englishTerms`, `englishRepeat`, `englishBilingual`, `shadowingMs` | `vox ui` English |
 
-Drop custom reference clips (`.wav`, `.flac`, `.mp3`, `.m4a`) into `~/.vox/voices/` to select `custom:<name>` in `vox ui` or set `"referenceAudio"` in `config.json` for Controllable Cloning.
+Drop custom reference clips (`.wav`, `.flac`, `.mp3`, `.m4a`) into `~/.vox/voices/` to select `custom:<name>` in `vox ui` or set `"referenceAudio"` in `config.json` for Controllable Cloning. If a clip cannot be read, vox speaks with a generated voice instead of going silent and writes the reason to `~/Library/Caches/vox/worker.log`.
 
 `volumeCeilings`, `categoryVoices`, `voiceSpeeds`, `companionVoice`, `referenceAudio`, `emotionMode`, `speechSpeed`, `synthesisSteps`, `nightWhisper`, `earcons`, `briefingReminder`, `permissionRelay`, and `pronunciations` (defaults cover `vox`, `Codex`, `Grok`, `MCP`, `API`, `SQL`, `CLI`, `URL`, etc.) are stored in the same file. Playback uses the voice on each `speak` call. Companion playback follows `companionVoice` if set, otherwise the per-session rotation in `~/Library/Application Support/vox/session-voices.json`. Work-lane roles use the [voice catalog](crates/vox-core/src/voice_catalog.rs).
 

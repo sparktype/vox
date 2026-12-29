@@ -65,7 +65,7 @@ Set `CODEX_HOME` to the same absolute path for installation, diagnostics, and re
 ### 2. Hear your first update
 
 1. Run `vox ui`. Look for **● On** and **Socket OK** in the top row.
-2. Press `2` for **General**. Select **Language** with the arrow keys and choose **English** or **Korean**. Check that **Mute** is **Off**.
+2. Press `1` for **General**. Select **Language** with the arrow keys and choose **English** or **Korean**. Check that **Mute** is **Off**.
 3. Press `p` to hear a sample. Press `q` to close the screen. The daemon keeps running.
 4. In a new chat with your agent, try this prompt.
 
@@ -81,17 +81,39 @@ Ask your agent to “Check vox status for this conversation” for a silent repo
 
 Run `vox ui` whenever you want to change a setting. Changes save immediately to `~/.vox/config.json`. Most apply to the next spoken message. The menus stay in English when you change the spoken language.
 
-![General tab in vox ui with Language set to English, Mute off, and short descriptions beside the settings.](docs/images/vox-general.png)
+```text
+ vox   0.16.2   ● On · Running · Socket OK
+ VoxCPM2 · Ready · 3.23 GB  ·  First audio: p50 1.0s
+┌ Sections · 5 ────┐┌ General · 8 ───────────────────────────────┐
+│▌ 1 General       ││▌ Mute                               ○ Off  │
+│  2 Voice         ││  Language                      ‹ Korean ›  │
+│  3 English       ││  Mode                          ‹ normal ›  │
+│  4 Briefing      ││  Companion voice                     ● On  │
+│  5 System        ││  Sound cues                          ● On  │
+└──────────────────┘└────────────────────────────────────────────┘
+```
 
-| Tab | What you can do |
+| Section | What you can do |
 | --- | --- |
-| `1` **Daemon** | Start or stop the service, restart it to load models, or reinstall agent connections. The first action changes with the service state. |
-| `2` **General** | Set the spoken language, mute audio, choose a mode, toggle night whisper, or quiet speech during calls. |
-| `3` **Briefing** | Choose what the agent explains and when you hear updates. |
-| `4` **Voice** | Download VoxCPM2, choose a preset or custom cloned voice, and tune emotion style, speed, and quality. |
-| `5` **English** | Select the English voice, adjust speed, or practice listening. |
+| `1` **General** | Mute audio, set the spoken language, choose a mode, turn sound cues on or off, or quiet speech during calls. |
+| `2` **Voice** | Choose a preset or custom cloned voice, and tune speed, emotion style, and quality. |
+| `3` **English** | Select the English voice, adjust speed, or practice listening. |
+| `4` **Briefing** | Choose what the agent explains, when you hear updates, and which notices you get. |
+| `5` **System** | Set up the voice model, start, stop, or restart the service, connect agents, or turn on permission relay. |
 
-Use `Tab` and `Shift+Tab` to switch tabs, `↑` and `↓` to move, and `←` and `→` to change a value. Press `Enter` to select an action. On narrow screens, the selected item's description moves to the bottom of the settings box.
+Use `↑` and `↓` to move and `←` and `→` to change a value. `Enter` opens the list of choices or runs the action. Everything stays on this screen, including confirmations and progress.
+
+| Key | Action |
+| --- | --- |
+| `/` | Search every setting by name or description |
+| `f` | Fix the problem shown at the top |
+| `p` | Preview the voice, also while choosing one |
+| `m` | Mute or unmute. Muting stops current and queued speech at once |
+| `s` | Skip what is playing now |
+| `r` / `i` | Restart the daemon / install hooks and MCP |
+| `?` | Show all keys |
+
+If something keeps vox silent, the second line says what it is, such as **Voice model isn't set up yet**, and the screen opens on the setting that fixes it.
 
 The status panel refreshes every two seconds. **● On** means the daemon is responding. **○ Off** means it is stopped. **▲ Check** means the process and its connection need attention. **First audio** shows how long playback took to start. The median is labeled `p50`. About 95% of requests started within the time marked `p95`.
 
@@ -103,13 +125,12 @@ Both Korean and English (including mixed Korean/English technical terms) use **V
 | --- | ---: | --- |
 | **VoxCPM2** | 3.23 GB | Single 48 kHz streaming model for Korean, English, and mixed speech. Includes 8 built-in voice presets, 10 emotions + 3 emotion modes (`Dynamic`, `Expressive`, `Calm`), and Controllable Cloning from your own reference clips. |
 
-1. Open **Voice** (`4`) and select **Download model**, press `Enter`, then `y` to confirm. **Ready** means the files are already installed.
-2. Watch the size, estimated progress, and elapsed time at the bottom. You can browse other tabs while the download runs.
-3. After downloading, press `r` and confirm the restart so the daemon loads the model.
-4. Choose a built-in speaker (`Announcer`, `Warm Female`, `Bright Female`, `Calm Female`, `Male Announcer`, `Warm Male`, `Crisp Male`, `Deep Male`) or drop a ~30-second clean clip into `~/.vox/voices/` (`.wav`, `.flac`, `.mp3`, `.m4a`) to select `Custom: <name>` for Controllable Cloning.
-5. Adjust **Emotion style** (`Dynamic`, `Expressive`, or `Calm`), **Speech speed**, and **Diffusion quality** (`Fast (6)`, `Balanced (10)`, `High (15)`), then press `p` to preview live.
+1. Open **System** (`5`) and select **Voice model**, press `Enter`, then `y` to confirm. **Ready** means the files are already installed.
+2. Watch the size, estimated progress, and elapsed time at the bottom. You can browse other sections while the download runs. The daemon restarts by itself when the model is ready.
+3. Open **Voice** (`2`) and choose a built-in speaker (`Announcer`, `Warm Female`, `Bright Female`, `Calm Female`, `Male Announcer`, `Warm Male`, `Crisp Male`, `Deep Male`) or drop a ~30-second clean clip into `~/.vox/voices/` (`.wav`, `.flac`, `.mp3`, `.m4a`) to select `Custom: <name>` for Controllable Cloning.
+4. Adjust **Emotion style** (`Dynamic`, `Expressive`, or `Calm`), **Speech speed**, and **Diffusion quality** (`Fast (6)`, `Balanced (10)`, `High (15)`), then press `p` to preview live.
 
-**For listening practice**, set **General → Language** to **English**. In **English**, try **Speed** at `0.90`, **Level** at `B1`, and **Repeat** on. Increase **Sentence pause** to leave time to speak along. **Korean translation** plays the translation after the English text when the agent supplies one.
+**For listening practice**, set **General → Language** to **English**. In **English**, try **English speed** at `0.90`, **English level** at `B1`, and **Repeat sentences** on. Increase **Sentence pause** to leave time to speak along. **Korean translation** plays the translation after the English text when the agent supplies one.
 
 ## Choose when to hear updates
 
