@@ -82,7 +82,7 @@ Ask your agent to “Check vox status for this conversation” for a silent repo
 Run `vox ui` whenever you want to change a setting. Changes save immediately to `~/.vox/config.json`. Most apply to the next spoken message. The menus stay in English when you change the spoken language.
 
 ```text
- vox   0.16.2   ● On · Running · Socket OK
+ vox   0.17.0   ● On · Running · Socket OK
  VoxCPM2 · Ready · 3.23 GB  ·  First audio: p50 1.0s
 ┌ Sections · 5 ────┐┌ General · 8 ───────────────────────────────┐
 │▌ 1 General       ││▌ Mute                               ○ Off  │
