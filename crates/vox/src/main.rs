@@ -283,6 +283,10 @@ fn run_command(command: VoxCommand, home: &std::path::Path, output: Output) -> i
             println!("{}", VoxCommand::usage_text());
             0
         }
+        VoxCommand::Version => {
+            println!("vox {}", vox_core::VoxVersion::CURRENT);
+            0
+        }
         VoxCommand::Install {
             codex,
             claude,

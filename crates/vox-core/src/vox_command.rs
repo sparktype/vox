@@ -47,6 +47,7 @@ pub enum VoxCommand {
     },
     Mcp,
     Help,
+    Version,
 }
 
 impl VoxCommand {
@@ -68,7 +69,8 @@ impl VoxCommand {
                 "로컬 음성 브리핑을 관리합니다.\n\n",
                 "사용법\n",
                 "  vox <명령> [옵션]\n",
-                "  vox help                       이 도움말 보기\n\n",
+                "  vox help                       이 도움말 보기\n",
+                "  vox --version                  버전 확인\n\n",
                 "서비스\n",
                 "  vox status [--line]            상태 확인 (한 줄: --line)\n",
                 "  vox doctor                     설치와 연결 진단\n",
@@ -111,6 +113,10 @@ impl VoxCommand {
                     return Err(CommandError::Usage("help accepts no arguments".to_string()));
                 }
                 Ok(VoxCommand::Help)
+            }
+            "--version" | "-V" | "version" => {
+                Self::require_empty(tail, name)?;
+                Ok(VoxCommand::Version)
             }
             "install" => {
                 Self::require_only(
@@ -479,6 +485,8 @@ mod tests {
     #[test]
     fn help_still_available() {
         assert_eq!(parse(&["help"]), Ok(VoxCommand::Help));
+        assert_eq!(parse(&["--version"]), Ok(VoxCommand::Version));
+        assert_eq!(parse(&["-V"]), Ok(VoxCommand::Version));
         assert_eq!(parse(&["-h"]), Ok(VoxCommand::Help));
     }
 
