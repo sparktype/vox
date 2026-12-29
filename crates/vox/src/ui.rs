@@ -51,6 +51,9 @@ const SHADOWING_MAX: u64 = 5000;
 const SPEED_STEP: i64 = 5;
 const SPEED_RANGE: (i64, i64) = (70, 200);
 const WIDE_BREAKPOINT: u16 = 76;
+const MAX_FRAME_WIDTH: u16 = 84;
+const FRAME_HEIGHT: u16 = 16;
+const FRAME_HEIGHT_DOWNLOADING: u16 = 19;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -900,6 +903,23 @@ fn wrap_area(area: Rect) -> Rect {
     }
 }
 
+/// 터미널 상하좌우 가운데에 모이는 컴팩트 프레임 영역(xpub `setup::frame` 스타일).
+fn centered_area(screen: Rect, downloading: bool) -> Rect {
+    let target_height = if downloading {
+        FRAME_HEIGHT_DOWNLOADING
+    } else {
+        FRAME_HEIGHT
+    };
+    let width = screen.width.min(MAX_FRAME_WIDTH);
+    let height = screen.height.min(target_height);
+    Rect {
+        x: screen.x + (screen.width - width) / 2,
+        y: screen.y + (screen.height - height) / 2,
+        width,
+        height,
+    }
+}
+
 pub fn draw(
     frame: &mut Frame,
     state: &QuickSettings,
@@ -918,6 +938,7 @@ pub fn draw(
     }
 
     let downloading = state.downloading.is_some();
+    let area = centered_area(screen, downloading);
     let [header, subheader, body, progress, details, hints] = Layout::vertical([
         Length(1),
         Length(1),
@@ -926,7 +947,7 @@ pub fn draw(
         Length(2),
         Length(2),
     ])
-    .areas(screen);
+    .areas(area);
 
     draw_header(frame, header, subheader, service, status);
 
@@ -1271,12 +1292,21 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut state = QuickSettings::load(home.path());
         state.apply(Action::GoTab(3)); // Voice tab
-        let buffer = render_at(&state, 84, 20);
+        let buffer = render_at(&state, 120, 36);
         let text = all_text(&buffer);
-        // xpub 브랜드 배지(검정 글자 + MINT 배경)
-        assert_eq!(buffer[(1, 0)].symbol(), "v");
-        assert_eq!(buffer[(1, 0)].bg, MINT);
-        assert_eq!(buffer[(1, 0)].fg, Color::Black);
+        let area = centered_area(Rect::new(0, 0, 120, 36), false);
+        assert_eq!(area, Rect::new(18, 10, 84, 16));
+        // 위·아래 여백이 비어 있고 UI가 가운데에 모인다.
+        assert!(row_text(&buffer, 0).trim().is_empty());
+        assert!(row_text(&buffer, area.y - 1).trim().is_empty());
+        assert!(row_text(&buffer, area.y + area.height).trim().is_empty());
+        assert!(row_text(&buffer, 35).trim().is_empty());
+        // xpub 브랜드 배지(검정 글자 + MINT 배경)가 가운데 프레임 좌상단에 위치한다.
+        assert_eq!(buffer[(area.x + 1, area.y)].symbol(), "v");
+        assert_eq!(buffer[(area.x + 1, area.y)].bg, MINT);
+        assert_eq!(buffer[(area.x + 1, area.y)].fg, Color::Black);
+        // 하단 키 안내도 바닥(35)이 아니라 가운데 프레임 마지막 줄에 붙는다.
+        assert!(row_text(&buffer, area.y + area.height - 1).contains("q Quit"));
         for needle in [
             "vox",
             "● On",
