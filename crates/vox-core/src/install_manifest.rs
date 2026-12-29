@@ -83,6 +83,9 @@ impl AtomicInstallerFile {
 
         static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+        // dotfiles처럼 심볼릭 링크로 관리하는 설정은 링크를 끊지 않고 원본을 바꾼다.
+        let resolved = fs::canonicalize(url).unwrap_or_else(|_| url.to_path_buf());
+        let url = resolved.as_path();
         let directory = url
             .parent()
             .expect("install manifest url must have a parent directory");
@@ -187,5 +190,20 @@ mod tests {
         let digest = InstallerDigest::json(&value).unwrap();
         assert_eq!(digest.len(), 64);
         assert_eq!(digest, InstallerDigest::json(&value).unwrap());
+    }
+
+    #[test]
+    fn write_keeps_a_symlinked_target_linked() {
+        let directory = temporary_directory();
+        let real = directory.join("dotfiles-settings.json");
+        let link = directory.join("settings.json");
+        fs::write(&real, "old").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        AtomicInstallerFile::write(b"new", &link, 0o600).unwrap();
+
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&real).unwrap(), "new");
+        fs::remove_dir_all(&directory).ok();
     }
 }
