@@ -312,7 +312,7 @@ struct Parked<S> {
     open: OpenStream<S>,
 }
 
-/// 같은 출력 형식이면 열어 둔 스트림을 꺼내 주고, 다르면 버린다.
+/// 같은 출력 형식이면 열어 둔 스트림을 꺼내 주고, 다르거나 쉬는 동안 장치가 사라졌으면 버린다.
 fn take_reusable<S>(
     idle: &mut Option<Parked<S>>,
     rate: f64,
@@ -320,6 +320,10 @@ fn take_reusable<S>(
 ) -> Option<OpenStream<S>> {
     idle.take()
         .filter(|parked| parked.rate == rate && parked.channels == channels)
+        .filter(|parked| {
+            let state = parked.open.slot.lock().unwrap();
+            !state.failed.load(Ordering::SeqCst)
+        })
         .map(|parked| parked.open)
 }
 
@@ -723,6 +727,12 @@ mod tests {
         assert_eq!(take_reusable(&mut idle, 44_100.0, 2).unwrap()._stream, "c");
         assert!(idle.is_none());
         assert!(take_reusable::<&str>(&mut None, 44_100.0, 2).is_none());
+        let dead = parked("d");
+        dead.open.slot.lock().unwrap().signal_failed();
+        assert!(
+            take_reusable(&mut Some(dead), 44_100.0, 2).is_none(),
+            "장치가 사라진 스트림은 다시 쓰지 않는다"
+        );
     }
 
     #[test]
