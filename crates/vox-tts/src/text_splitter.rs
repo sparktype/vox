@@ -123,8 +123,11 @@ fn split_line_into_sentences(line: &str) -> Vec<String> {
             if !followed_by_break {
                 false
             } else {
-                !(is_single_ascii_dot
-                    && ends_with_abbreviation(&trimmed[start_byte..first_term_byte]))
+                let before = trimmed[start_byte..first_term_byte].trim_start();
+                // 문장 첫머리의 `1.`은 목록 번호다. 끊으면 숫자만 따로 합성된다.
+                let list_number =
+                    !before.is_empty() && before.bytes().all(|b| b.is_ascii_digit());
+                !(is_single_ascii_dot && (list_number || ends_with_abbreviation(before)))
             }
         };
 
@@ -173,7 +176,13 @@ fn split_overlong(sentence: &str, max_chars: usize) -> Vec<String> {
 
         let clause_split = (min_clause_idx..limit)
             .rev()
-            .find(|&idx| is_clause_punct(chars[idx].1))
+            .find(|&idx| {
+                // `1,234`·`12:30`의 구두점은 절 경계가 아니다.
+                let inside_number = idx > 0
+                    && chars[idx - 1].1.is_ascii_digit()
+                    && chars[idx + 1].1.is_ascii_digit();
+                is_clause_punct(chars[idx].1) && !inside_number
+            })
             .map(|idx| chars[idx + 1].0);
 
         let split_byte = clause_split
@@ -345,6 +354,27 @@ mod tests {
         assert_eq!(
             TextSplitter::concat_with_silence(&[vec![0.1, 0.2]], 24_000.0, 0.15),
             vec![0.1, 0.2]
+        );
+    }
+
+    #[test]
+    fn list_number_stays_with_its_item() {
+        assert_eq!(
+            TextSplitter::split_sentences("1. 첫째입니다. 2. 둘째입니다.\n10. 열째입니다.", 120),
+            vec!["1. 첫째입니다.", "2. 둘째입니다.", "10. 열째입니다."]
+        );
+        // 문장 끝의 숫자는 그대로 경계다.
+        assert_eq!(
+            TextSplitter::split_sentences("남은 작업은 3. 다음은 배포입니다.", 120),
+            vec!["남은 작업은 3.", "다음은 배포입니다."]
+        );
+    }
+
+    #[test]
+    fn overlong_split_never_cuts_inside_a_number() {
+        assert_eq!(
+            TextSplitter::split_sentences("요청 수는 모두 1,234 건입니다", 12),
+            vec!["요청 수는 모두", "1,234 건입니다"]
         );
     }
 }

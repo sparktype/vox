@@ -123,8 +123,12 @@ impl EmotionProsody {
     }
 
     /// 합성할 본문에서 `<`, `>`와 줄바꿈 외 제어 문자를 제거하고 양끝 공백을 정리한다.
+    /// ASCII 화살표는 `>`가 지워지기 전에 `→`로 바꿔 뒤의 낭독 변환이 읽을 수 있게 한다.
     pub fn sanitize_text(text: &str) -> String {
         let cleaned: String = text
+            .replace("-->", "→")
+            .replace("->", "→")
+            .replace("=>", "→")
             .chars()
             .filter(|c| !matches!(c, '<' | '>') && (!c.is_control() || *c == '\n'))
             .collect();
@@ -542,5 +546,13 @@ mod tests {
         // 중간 속도(0.86..1.14)에는 속도 힌트를 덧붙이지 않는다.
         let mid = EmotionProsody::build_instruct(SpeechEmotion::Neutral, None, 0.93, false, false);
         assert!(!mid.contains("slow") && !mid.contains("brisk"), "{mid}");
+    }
+
+    #[test]
+    fn sanitize_text_keeps_arrows_readable() {
+        assert_eq!(
+            EmotionProsody::sanitize_text("main -> dev => prod --> done"),
+            "main → dev → prod → done"
+        );
     }
 }

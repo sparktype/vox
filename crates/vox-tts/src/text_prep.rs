@@ -37,7 +37,8 @@ pub fn normalize_for_tts(text: &str) -> String {
 
     for raw_line in text.lines() {
         let trimmed = raw_line.trim();
-        if trimmed.starts_with("```") {
+        // 같은 줄에서 닫힌 펜스는 인라인 코드다. 토글하면 뒤 문장이 모두 사라진다.
+        if trimmed.starts_with("```") && !trimmed[3..].contains("```") {
             in_code_fence = !in_code_fence;
             continue;
         }
@@ -382,7 +383,7 @@ fn normalize_units(line: &str, is_korean: bool) -> String {
     let mut i = 0;
 
     while i < bytes.len() {
-        if bytes[i].is_ascii_digit() && (i == 0 || !bytes[i - 1].is_ascii_alphabetic()) {
+        if bytes[i].is_ascii_digit() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
             let start = i;
             let mut end = i;
             while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b'.') {
@@ -588,5 +589,19 @@ fn main() {}
         assert!(en.contains("2.5 seconds"), "{en}");
         assert!(en.contains("50 percent"), "{en}");
         assert!(en.contains(" to ready."), "{en}");
+    }
+
+    #[test]
+    fn one_line_fence_does_not_swallow_the_rest() {
+        assert_eq!(
+            normalize_for_tts("```cargo test``` 통과했습니다.\n다음은 배포입니다."),
+            "cargo test 통과했습니다.\n다음은 배포입니다."
+        );
+    }
+
+    #[test]
+    fn model_numbers_are_not_read_as_seconds() {
+        assert_eq!(normalize_for_tts("A100s 서버와 mp4s"), "A100s 서버와 mp4s");
+        assert_eq!(normalize_for_tts("약 100s 걸림"), "약 100초 걸림");
     }
 }
