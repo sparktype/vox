@@ -203,24 +203,15 @@ impl<B: TtsBackend + 'static, A: AudioPlaying + 'static> VoxDaemon<B, A> {
         if should_stop {
             self.audio.stop();
         }
-        if let Some(record_error) = &self.record_error {
-            match decision {
-                QueueDecision::Accepted => {}
-                QueueDecision::RejectedCapacity => {
-                    record_error(
-                        "queue",
-                        "capacity",
-                        "발화 대기열이 가득 차 요청을 건너뛰었습니다",
-                    );
-                }
-                QueueDecision::RejectedDuplicate => {
-                    record_error(
-                        "queue",
-                        "duplicate",
-                        "동일 발화가 짧은 시간 안에 중복되어 건너뛰었습니다",
-                    );
-                }
-            }
+        // 중복은 정상 동작이라 응답으로만 알린다. 오류로 남기면 doctor가 계속 실패한다.
+        if let (QueueDecision::RejectedCapacity, Some(record_error)) =
+            (decision, &self.record_error)
+        {
+            record_error(
+                "queue",
+                "capacity",
+                "발화 대기열이 가득 차 요청을 건너뛰었습니다",
+            );
         }
         match decision {
             QueueDecision::Accepted => DaemonReply::Queued,
@@ -2305,6 +2296,29 @@ mod tests {
 
         daemon.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_is_normal_and_not_recorded_as_an_error() {
+        let errors = Arc::new(Mutex::new(Vec::new()));
+        let recorded = errors.clone();
+        let daemon = VoxDaemon::new(
+            None,
+            SpeechQueue::new(8, Duration::from_secs(60)),
+            RecordingBackend::new(None),
+            RecordingAudio::new(None),
+            VoxConfiguration::default,
+            Some(Arc::new(move |_: &str, code: &str, _: &str| {
+                recorded.lock().unwrap().push(code.to_string());
+            })),
+        );
+        daemon.submit(request(SpeechPriority::Main, "same", 0.8));
+        assert_eq!(
+            daemon.submit(request(SpeechPriority::Main, "same", 0.8)),
+            Some(QueueDecision::RejectedDuplicate)
+        );
+        assert!(errors.lock().unwrap().is_empty());
+        daemon.shutdown();
     }
 
     #[test]
