@@ -7,7 +7,9 @@ import math
 import os
 import queue
 import struct
+import subprocess
 import sys
+import tempfile
 import threading
 
 VOXCPM2_RATE = 48000
@@ -59,6 +61,27 @@ def _clear_mlx_cache(mx):
         mx.clear_cache()
 
 
+def encode_reference(encode_wav, ref_path):
+    """참조 음성을 인코드한다. 바로 못 읽는 포맷(m4a)은 macOS 내장 afconvert로 WAV로 바꾼다.
+
+    LaunchAgent의 PATH에는 Homebrew가 없어 ffmpeg에 기댈 수 없다.
+    """
+    try:
+        return encode_wav(ref_path)
+    except Exception as e:  # noqa: BLE001
+        print(f"참조 음성을 바로 읽지 못해 변환합니다: {e!r}", file=sys.stderr)
+    with tempfile.TemporaryDirectory() as directory:
+        wav = os.path.join(directory, "reference.wav")
+        subprocess.run(
+            ["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEI16", ref_path, wav],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            timeout=20,
+        )
+        return encode_wav(wav)
+
+
 def make_voxcpm2(model_dir):
     import mlx.core as mx
     import mlx.nn as nn
@@ -84,8 +107,15 @@ def make_voxcpm2(model_dir):
         if key in ref_cache:
             ref_cache.move_to_end(key)
             return ref_cache[key]
-        feat = model._encode_wav(ref_path, padding_mode="right")
-        mx.eval(feat)
+        try:
+            feat = encode_reference(
+                lambda path: model._encode_wav(path, padding_mode="right"), ref_path
+            )
+            mx.eval(feat)
+        except Exception as e:  # noqa: BLE001
+            # 읽을 수 없는 참조 음성 때문에 모든 발화가 침묵하면 안 된다.
+            print(f"참조 음성을 쓸 수 없어 기본 목소리로 말합니다: {e!r}", file=sys.stderr)
+            feat = None
         ref_cache[key] = feat
         while len(ref_cache) > MAX_REF_CACHE:
             ref_cache.popitem(last=False)
@@ -116,6 +146,9 @@ def make_voxcpm2(model_dir):
         inference_timesteps = max(4, min(20, inference_timesteps))
 
         explicit_ref = load_ref_feat(ref_audio) if ref_audio else None
+        if ref_audio and explicit_ref is None:
+            # 참조 음성을 못 쓰면 첫 문장의 음색을 고정해 문장마다 목소리가 바뀌지 않게 한다.
+            anchor_id = f"ref:{ref_audio}"
         if explicit_ref is not None:
             ref_feat = explicit_ref
             capture_anchor = False
