@@ -460,16 +460,6 @@ pub fn download_ui_model(
     Ok(())
 }
 
-/// 단일 VoxCPM2 모델을 쓰므로 재시작 시 추가로 내려받을 엔진은 없다.
-pub fn download_selected_models(
-    _home: &Path,
-    _configuration: &crate::VoxConfiguration,
-    _commands: &dyn RuntimeCommands,
-    _progress: &dyn Fn(&str),
-) -> Vec<(crate::tts_engine::TtsEngine, Result<(), RuntimeInitError>)> {
-    Vec::new()
-}
-
 /// 데몬이 소켓 없이 파킹할 때 남길 (component, code, message).
 /// 런타임이 미준비면 `vox init`을, 정상인데도 시작하지 못했으면 재시작 안내를 준다.
 pub fn parking_error(runtime_healthy: bool) -> (&'static str, &'static str, String) {
@@ -860,15 +850,6 @@ mod tests {
         let second = Fake::ok();
         download_ui_model(dir.path(), TtsEngine::VoxCpm2, &second, &|_| {}).unwrap();
         assert!(second.labels().is_empty());
-    }
-
-    #[test]
-    fn restart_downloads_nothing_extra_for_single_voxcpm2_engine() {
-        let (dir, _) = prepared_home();
-        let fake = Fake::ok();
-        let config = crate::VoxConfiguration::default();
-        assert!(download_selected_models(dir.path(), &config, &fake, &|_| {}).is_empty());
-        assert!(fake.labels().is_empty());
     }
 
     #[test]

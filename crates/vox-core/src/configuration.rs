@@ -533,6 +533,12 @@ pub enum BriefingSetting {
     SynthesisSteps(i64),
     NightWhisper(bool),
     SpeechSpeed(f64),
+    Earcons(bool),
+    Reminder(bool),
+    LongTurn(u64),
+    SessionLabel(bool),
+    TeamNotices(bool),
+    PermissionRelay(bool),
 }
 
 pub struct ConfigurationCommands;
@@ -569,6 +575,12 @@ impl ConfigurationCommands {
             BriefingSetting::EmotionMode(mode) => config.emotion_mode = mode,
             BriefingSetting::SynthesisSteps(steps) => config.synthesis_steps = steps.clamp(4, 20),
             BriefingSetting::NightWhisper(on) => config.night_whisper = on,
+            BriefingSetting::Earcons(on) => config.earcons = on,
+            BriefingSetting::Reminder(on) => config.briefing_reminder = on,
+            BriefingSetting::LongTurn(seconds) => config.long_turn_seconds = seconds,
+            BriefingSetting::SessionLabel(on) => config.session_label = on,
+            BriefingSetting::TeamNotices(on) => config.team_notices = on,
+            BriefingSetting::PermissionRelay(on) => config.permission_relay = on,
             BriefingSetting::SpeechSpeed(speed) => {
                 if speed.is_finite() && (0.7..=2.0).contains(&speed) {
                     config.speech_speed = speed;

@@ -34,7 +34,7 @@ fn main() {
 
     match command {
         VoxCommand::Daemon => run_daemon(&home),
-        other => std::process::exit(run_command(other, &home, Output::Cli)),
+        other => std::process::exit(run_command(other, &home)),
     }
 }
 
@@ -277,7 +277,7 @@ impl Output {
     }
 }
 
-fn run_command(command: VoxCommand, home: &std::path::Path, output: Output) -> i32 {
+fn run_command(command: VoxCommand, home: &std::path::Path) -> i32 {
     match command {
         VoxCommand::Help => {
             println!("{}", VoxCommand::usage_text());
@@ -294,74 +294,30 @@ fn run_command(command: VoxCommand, home: &std::path::Path, output: Output) -> i
             gemini,
             repair: _, // 설치는 늘 멱등이라 따로 하는 일이 없다. 옛 스크립트 호환을 위해 받기만 한다.
         } => {
-            let paths = VoxPaths::for_home(home);
-            // 이미 Gemini를 배선했다면 플래그 없는 `install --repair`도 함께 고친다.
-            let gemini_installed = vox_core::InstallManifest::load(&paths.install_manifest_url)
-                .is_ok_and(|manifest| {
-                    manifest
-                        .hooks
-                        .iter()
-                        .any(|owned| owned.host == HostSource::Gemini)
-                });
-            let hosts = selected_hosts(codex, claude, grok, gemini, gemini_installed);
-            let source_executable = current_executable_url();
-            let launchctl = ProcessLaunchctlRunner::new();
-            let runtime = make_runtime(home, source_executable, &launchctl);
-            match runtime.install(&hosts) {
-                Ok(result) => {
-                    let _ = live_diagnostics(home).clear_current_error_keeping_runtime_parking();
-                    let mut names: Vec<&str> = hosts.iter().map(|h| h.as_str()).collect();
-                    names.sort();
-                    println!("installed: {}", names.join(","));
-                    println!("binary: {}", paths.executable_url.display());
-                    if result.codex_review_required {
-                        println!(
-                            "{}",
-                            output.message(
-                                "Codex에서 /hooks를 열어 vox hook을 검토하고 신뢰하세요.",
-                                "Open /hooks in Codex to review and trust the vox hook."
-                            )
-                        );
-                    }
-                    print_preserved_files(&result.preserved_modified_files);
-                    if let Some(next) =
-                        vox_core::install_chime::InstallChime::play_or_next_step(home)
-                    {
-                        println!(
-                            "{}",
-                            output.message(next, "Run 'vox init' to prepare the voice runtime.")
-                        );
-                    }
-                    0
-                }
+            let result = match install_hosts(home, codex, claude, grok, gemini) {
+                Ok(result) => result,
                 Err(RuntimeInstallerError::ExecutablePathIsDirectory) => {
-                    let _ = live_diagnostics(home).record_error(
-                        "app",
-                        "command_failed",
-                        &RuntimeInstallerError::ExecutablePathIsDirectory.description(),
-                    );
-                    eprintln!(
-                        "{}",
-                        output.message(
-                            CliMessages::EXECUTABLE_PATH_IS_DIRECTORY,
-                            "The executable path is a directory."
-                        )
-                    );
-                    1
+                    eprintln!("{}", CliMessages::EXECUTABLE_PATH_IS_DIRECTORY);
+                    return 1;
                 }
-                Err(error) => {
-                    let detail = error.description();
-                    let _ = live_diagnostics(home).record_error("app", "command_failed", &detail);
-                    eprintln!(
-                        "{}",
-                        output.message(
-                            &CliMessages::command_failed("app/command_failed"),
-                            "Installation failed. Run 'vox doctor' (app/command_failed)."
-                        )
-                    );
-                    1
+                Err(_) => {
+                    eprintln!("{}", CliMessages::command_failed("app/command_failed"));
+                    return 1;
                 }
+            };
+            println!("installed: {}", result.0.join(","));
+            println!(
+                "binary: {}",
+                VoxPaths::for_home(home).executable_url.display()
+            );
+            if result.1.codex_review_required {
+                println!("Codex에서 /hooks를 열어 vox hook을 검토하고 신뢰하세요.");
             }
+            print_preserved_files(&result.1.preserved_modified_files);
+            if let Some(next) = vox_core::install_chime::InstallChime::play_or_next_step(home) {
+                println!("{next}");
+            }
+            0
         }
         VoxCommand::Init { repair } => run_init(home, repair),
         VoxCommand::Uninstall {
@@ -396,9 +352,9 @@ fn run_command(command: VoxCommand, home: &std::path::Path, output: Output) -> i
             run_control(home, if all { Control::SkipAll } else { Control::Skip })
         }
         VoxCommand::Replay(count) => run_control(home, Control::Replay(count)),
-        VoxCommand::Start => run_start(home, output),
-        VoxCommand::Stop => run_stop(home, output),
-        VoxCommand::Restart => run_restart(home, output),
+        VoxCommand::Start => report(run_start(home, Output::Cli)),
+        VoxCommand::Stop => report(run_stop(home, Output::Cli)),
+        VoxCommand::Restart => report(run_restart(home, Output::Cli)),
         VoxCommand::Status { line: false } => {
             println!("{}", live_diagnostics(home).status_text());
             0
@@ -467,19 +423,7 @@ fn run_command(command: VoxCommand, home: &std::path::Path, output: Output) -> i
                 start: |home| run_start(home, Output::Ui),
                 restart: |home| run_restart(home, Output::Ui),
                 stop: |home| run_stop(home, Output::Ui),
-                install: |home| {
-                    run_command(
-                        VoxCommand::Install {
-                            codex: false,
-                            claude: false,
-                            grok: false,
-                            gemini: false,
-                            repair: false,
-                        },
-                        home,
-                        Output::Ui,
-                    )
-                },
+                install: install_from_ui,
             },
         ),
         VoxCommand::Daemon => unreachable!("handled in main() before run_command"),
@@ -494,7 +438,7 @@ fn request_voice_preview(
     let paths = VoxPaths::for_home(home);
     let config = vox_core::VoxConfiguration::load(&paths.config_url);
     if config.muted {
-        return Err("Audio is muted.");
+        return Err("Audio is muted. Press m to unmute.");
     }
     let request = vox_core::install_chime::InstallChime::preview(english, voice);
     UnixSocketClient::new(paths.socket_url)
@@ -502,52 +446,114 @@ fn request_voice_preview(
         .map_err(|_| "Preview failed. Check the connection with 'vox doctor'.")
 }
 
-fn run_start(home: &std::path::Path, output: Output) -> i32 {
-    let source_executable = current_executable_url();
-    let launchctl = ProcessLaunchctlRunner::new();
-    let runtime = make_runtime(home, source_executable, &launchctl);
-    match runtime.start() {
-        Ok(ServiceStartResult::AlreadyRunning) => {
-            println!(
-                "{}",
-                output.message(CliMessages::ALREADY_RUNNING, "Daemon is already running.")
-            );
+fn report(result: Result<String, String>) -> i32 {
+    match result {
+        Ok(text) => {
+            println!("{text}");
             0
         }
-        Ok(ServiceStartResult::Started) => {
-            wait_for_daemon(home);
-            println!(
-                "{}",
-                output.message(CliMessages::STARTED, "Daemon started.")
-            );
-            0
-        }
-        Err(RuntimeInstallerError::LaunchAgentMissing) => {
-            eprintln!(
-                "{}",
-                output.message(
-                    CliMessages::LAUNCH_AGENT_MISSING,
-                    "LaunchAgent missing. Run 'vox install'."
-                )
-            );
-            1
-        }
-        Err(error) => {
-            let _ = live_diagnostics(home).record_error(
-                "daemon",
-                "start_failed",
-                &format!("{error:?}"),
-            );
-            eprintln!(
-                "{}",
-                output.message(
-                    &CliMessages::start_failed("daemon/start_failed"),
-                    "Failed to start the daemon. Run 'vox doctor' (daemon/start_failed)."
-                )
-            );
+        Err(text) => {
+            eprintln!("{text}");
             1
         }
     }
+}
+
+/// 호스트를 배선하고 (이름 목록, 결과)를 돌려준다. 실패 원인은 doctor 오류로 남긴다.
+fn install_hosts(
+    home: &std::path::Path,
+    codex: bool,
+    claude: bool,
+    grok: bool,
+    gemini: bool,
+) -> Result<(Vec<&'static str>, vox_core::HostInstallResult), RuntimeInstallerError> {
+    // 이미 Gemini를 배선했다면 플래그 없는 `install --repair`도 함께 고친다.
+    let gemini_installed = vox_core::InstallManifest::load(
+        &VoxPaths::for_home(home).install_manifest_url,
+    )
+    .is_ok_and(|manifest| {
+        manifest
+            .hooks
+            .iter()
+            .any(|owned| owned.host == HostSource::Gemini)
+    });
+    let hosts = selected_hosts(codex, claude, grok, gemini, gemini_installed);
+    let launchctl = ProcessLaunchctlRunner::new();
+    let result = make_runtime(home, current_executable_url(), &launchctl)
+        .install(&hosts)
+        .inspect_err(|error| {
+            let _ =
+                live_diagnostics(home).record_error("app", "command_failed", &error.description());
+        })?;
+    let _ = live_diagnostics(home).clear_current_error_keeping_runtime_parking();
+    let mut names: Vec<&str> = hosts.iter().map(|h| h.as_str()).collect();
+    names.sort();
+    Ok((names, result))
+}
+
+fn install_from_ui(home: &std::path::Path) -> Result<String, String> {
+    let (_, result) =
+        install_hosts(home, false, false, false, false).map_err(|error| match error {
+            RuntimeInstallerError::ExecutablePathIsDirectory => {
+                "The executable path is a directory.".to_string()
+            }
+            _ => "Installation failed. Run 'vox doctor' (app/command_failed).".to_string(),
+        })?;
+    let mut text = "Agents connected. Restart them to load vox.".to_string();
+    if result.codex_review_required {
+        text.push_str(" In Codex, open /hooks and trust vox.");
+    }
+    match result.preserved_modified_files.len() {
+        0 => {}
+        1 => text.push_str(" Kept 1 file you edited."),
+        kept => text.push_str(&format!(" Kept {kept} files you edited.")),
+    }
+    // 런타임이 없으면 화면 위의 문제 안내가 다음 단계를 보여 준다.
+    let _ = vox_core::install_chime::InstallChime::play_or_next_step(home);
+    Ok(text)
+}
+
+/// 시작·재시작·중지 실패를 기록하고 화면에 보일 문장으로 바꾼다.
+fn service_error(
+    home: &std::path::Path,
+    output: Output,
+    code: &str,
+    error: RuntimeInstallerError,
+) -> String {
+    if error == RuntimeInstallerError::LaunchAgentMissing {
+        return output
+            .message(
+                CliMessages::LAUNCH_AGENT_MISSING,
+                "LaunchAgent missing. Install hooks & MCP first.",
+            )
+            .to_string();
+    }
+    let _ = live_diagnostics(home).record_error("daemon", code, &format!("{error:?}"));
+    let label = format!("daemon/{code}");
+    let (cli, verb) = if code == "stop_failed" {
+        (CliMessages::stop_failed(&label), "stop")
+    } else {
+        (CliMessages::start_failed(&label), "start")
+    };
+    let ui = format!("Failed to {verb} the daemon. Run 'vox doctor' ({label}).");
+    output.message(&cli, &ui).to_string()
+}
+
+fn run_start(home: &std::path::Path, output: Output) -> Result<String, String> {
+    let launchctl = ProcessLaunchctlRunner::new();
+    let started = make_runtime(home, current_executable_url(), &launchctl)
+        .start()
+        .map_err(|error| service_error(home, output, "start_failed", error))?;
+    Ok(match started {
+        ServiceStartResult::AlreadyRunning => {
+            output.message(CliMessages::ALREADY_RUNNING, "Daemon is already running.")
+        }
+        ServiceStartResult::Started => {
+            wait_for_daemon(home);
+            output.message(CliMessages::STARTED, "Daemon started.")
+        }
+    }
+    .to_string())
 }
 
 /// launchctl은 bootstrap 직후 돌아오지만 데몬은 1초 안팎 뒤에 소켓을 연다. 바로 이어지는 doctor·speak가 실패하지 않도록 기다린다.
@@ -557,117 +563,25 @@ fn wait_for_daemon(home: &std::path::Path) {
         .wait_until_reachable(vox_core::UnixSocketClient::STARTUP_WAIT);
 }
 
-fn run_restart(home: &std::path::Path, output: Output) -> i32 {
-    download_selected_models(home, output);
+fn run_restart(home: &std::path::Path, output: Output) -> Result<String, String> {
     let launchctl = ProcessLaunchctlRunner::new();
-    let runtime = make_runtime(home, current_executable_url(), &launchctl);
-    match runtime.restart() {
-        Ok(()) => {
-            wait_for_daemon(home);
-            println!(
-                "{}",
-                output.message(CliMessages::RESTARTED, "Daemon restarted.")
-            );
-            0
-        }
-        Err(RuntimeInstallerError::LaunchAgentMissing) => {
-            eprintln!(
-                "{}",
-                output.message(
-                    CliMessages::LAUNCH_AGENT_MISSING,
-                    "LaunchAgent missing. Run 'vox install'."
-                )
-            );
-            1
-        }
-        Err(error) => {
-            let _ = live_diagnostics(home).record_error(
-                "daemon",
-                "start_failed",
-                &format!("{error:?}"),
-            );
-            eprintln!(
-                "{}",
-                output.message(
-                    &CliMessages::start_failed("daemon/start_failed"),
-                    "Failed to start the daemon. Run 'vox doctor' (daemon/start_failed)."
-                )
-            );
-            1
-        }
-    }
+    make_runtime(home, current_executable_url(), &launchctl)
+        .restart()
+        .map_err(|error| service_error(home, output, "start_failed", error))?;
+    wait_for_daemon(home);
+    Ok(output
+        .message(CliMessages::RESTARTED, "Daemon restarted.")
+        .to_string())
 }
 
-/// 설정에서 고른 엔진 모델 중 없는 것을 재시작 전에 받는다.
-fn download_selected_models(home: &std::path::Path, output: Output) {
-    let configuration = vox_core::VoxConfiguration::load(&VoxPaths::for_home(home).config_url);
-    let progress = |step: &str| {
-        println!(
-            "{}",
-            output.message(
-                step,
-                "Downloading a voice model. This may take a few minutes."
-            )
-        )
-    };
-    let results = vox_core::runtime_init::download_selected_models(
-        home,
-        &configuration,
-        &vox_core::LiveRuntimeCommands,
-        &progress,
-    );
-    for (engine, result) in results {
-        match result {
-            Ok(()) => println!(
-                "{} {}",
-                engine.label(),
-                output.message("모델을 준비했습니다.", "model is ready.")
-            ),
-            Err(error) => {
-                let (component, code) = error.record_parts();
-                let _ = live_diagnostics(home).record_error(component, code, &error.detail());
-                if let Output::Ui = output {
-                    eprintln!(
-                        "Could not prepare {}. Run 'vox doctor' ({component}/{code}).",
-                        engine.label()
-                    );
-                    continue;
-                }
-                eprintln!(
-                    "{} 모델을 준비하지 못했습니다. {}",
-                    engine.label(),
-                    error.message()
-                );
-            }
-        }
-    }
-}
-
-fn run_stop(home: &std::path::Path, output: Output) -> i32 {
-    let source_executable = current_executable_url();
+fn run_stop(home: &std::path::Path, output: Output) -> Result<String, String> {
     let launchctl = ProcessLaunchctlRunner::new();
-    let runtime = make_runtime(home, source_executable, &launchctl);
-    match runtime.stop() {
-        Ok(()) => {
-            println!(
-                "{}",
-                output.message(CliMessages::STOPPED, "Daemon stopped.")
-            );
-            0
-        }
-        Err(error) => {
-            let _ =
-                live_diagnostics(home).record_error("daemon", "stop_failed", &format!("{error:?}"));
-            eprintln!(
-                "{}",
-                output.message(
-                    &CliMessages::stop_failed("daemon/stop_failed"),
-                    "Failed to stop the daemon. Run 'vox doctor' (daemon/stop_failed)."
-                )
-            );
-            1
-        }
-    }
+    make_runtime(home, current_executable_url(), &launchctl)
+        .stop()
+        .map_err(|error| service_error(home, output, "stop_failed", error))?;
+    Ok(output
+        .message(CliMessages::STOPPED, "Daemon stopped.")
+        .to_string())
 }
 
 fn run_session(home: &std::path::Path, action: &str) -> i32 {
