@@ -62,7 +62,9 @@ impl SpeechEnvelope {
             return Err(EnvelopeError::UnsupportedVersion);
         }
         Self::validate_text(&self.text)?;
-        if !allowed_voices.contains(&self.voice) {
+        if !allowed_voices.contains(&self.voice)
+            && !crate::tts_engine::is_valid_custom_voice_id(&self.voice)
+        {
             return Err(EnvelopeError::InvalidVoice);
         }
         if !self.speed.is_finite() || !(0.7..=2.0).contains(&self.speed) {
@@ -133,8 +135,29 @@ mod tests {
     #[test]
     fn accepts_legacy_aliases_and_engine_voices() {
         for voice in [
-            "sohee", "ryan", "aiden", "serena", "vivian", "uncle_fu", "ono_anna", "eric", "dylan",
-            "F1", "F5", "M1", "M5", "af_heart",
+            "announcer",
+            "warm_female",
+            "bright_female",
+            "calm_female",
+            "announcer_male",
+            "warm_male",
+            "crisp_male",
+            "deep_male",
+            "custom:my_anchor",
+            "sohee",
+            "ryan",
+            "aiden",
+            "serena",
+            "vivian",
+            "uncle_fu",
+            "ono_anna",
+            "eric",
+            "dylan",
+            "F1",
+            "F5",
+            "M1",
+            "M5",
+            "af_heart",
         ] {
             let envelope = SpeechEnvelope {
                 v: 1,
@@ -145,6 +168,14 @@ mod tests {
             };
             assert_eq!(envelope.validate(), Ok(()), "voice {voice} should be valid");
         }
+        let invalid_custom = SpeechEnvelope {
+            v: 1,
+            text: "hello".to_string(),
+            voice: "custom:../bad".to_string(),
+            speed: 1.0,
+            volume: 0.8,
+        };
+        assert_eq!(invalid_custom.validate(), Err(EnvelopeError::InvalidVoice));
     }
 
     #[test]

@@ -30,6 +30,8 @@ pub struct VoxPaths {
     pub cache_directory: PathBuf,
     pub config_url: PathBuf,
     pub models_directory: PathBuf,
+    /// 사용자 커스텀 참조 음성(`*.wav` 등)을 두는 곳.
+    pub voices_directory: PathBuf,
     /// 0.8.3 이하의 설정·모델 위치. install이 `settings_directory`로 옮긴다.
     pub legacy_config_url: PathBuf,
     pub legacy_models_directory: PathBuf,
@@ -69,6 +71,7 @@ impl VoxPaths {
             cache_directory: cache_directory.clone(),
             config_url: settings_directory.join("config.json"),
             models_directory: settings_directory.join("models"),
+            voices_directory: settings_directory.join("voices"),
             legacy_config_url: data_directory.join("config.json"),
             legacy_models_directory: data_directory.join("models"),
             socket_url: data_directory.join("vox.sock"),
@@ -157,6 +160,10 @@ mod tests {
         assert_eq!(
             paths.models_directory,
             PathBuf::from("/Users/example/.vox/models")
+        );
+        assert_eq!(
+            paths.voices_directory,
+            PathBuf::from("/Users/example/.vox/voices")
         );
         assert_eq!(
             paths.legacy_models_directory,

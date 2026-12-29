@@ -70,7 +70,6 @@ fn run_daemon(home: &std::path::Path) -> ! {
                 model_directory.to_path_buf(),
             );
             command.log_path = Some(VoxPaths::for_home(&log_home).worker_log_url);
-            command.engine_dirs = vox_core::tts_engine::TtsEngine::ready_extra_engines(&log_home);
             let backend = MlxBackend::new(command);
             backend.warm_up_in_background();
             Ok(backend)

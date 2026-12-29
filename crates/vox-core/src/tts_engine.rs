@@ -1,37 +1,102 @@
-// TTS 엔진(Supertonic·Kokoro)별 모델 위치·목소리 목록·목소리 이름 변환
+// VoxCPM2 단일 TTS 엔진: 모델 위치·내장 보이스 프리셋·커스텀 참조 음성 탐색·레거시 별칭 변환
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::paths::VoxPaths;
 use crate::runtime_init::{RuntimePaths, BASE_MODEL_REPO, BASE_MODEL_REVISION, MODEL_BYTES};
 
 const READY_MARKER: &str = ".vox-ready";
-// Required files in the pinned Kokoro snapshot. Check the hashes once on download.
-const KOKORO_FILES: [(&str, u64, &str); 3] = [
-    (
-        "config.json",
-        2351,
-        "5abb01e2403b072bf03d04fde160443e209d7a0dad49a423be15196b9b43c17f",
-    ),
-    (
-        "voices/af_heart.safetensors",
-        522_320,
-        "2c1c733b0e6576c810e268d3e440c21dea4e0f0131a3ba4cfc98d7fe6136d094",
-    ),
-    (
-        "kokoro-v1_0.safetensors",
-        327_115_152,
-        "4e9ecdf03b8b6cf906070390237feda473dc13327cb8d56a43deaa374c02acd8",
-    ),
+pub const CUSTOM_VOICE_PREFIX: &str = "custom:";
+const CUSTOM_VOICE_EXTENSIONS: [&str; 4] = ["wav", "flac", "mp3", "m4a"];
+
+/// VoxCPM2 내장 Voice Design 보이스 프리셋.
+/// 매 청크마다 일관된 화자 정체성 프롬프트를 고정 전달해 문장 간 음색 흔들림을 줄인다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VoicePreset {
+    pub id: &'static str,
+    pub persona_name: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub design_prompt: &'static str,
+}
+
+pub const VOXCPM2_PRESETS: [VoicePreset; 8] = [
+    VoicePreset {
+        id: "announcer",
+        persona_name: "연아",
+        label: "Announcer",
+        description: "Calm female announcer",
+        design_prompt: "A calm, articulate female broadcast announcer in her 30s with a clear, warm, and well-paced studio voice",
+    },
+    VoicePreset {
+        id: "warm_female",
+        persona_name: "소희",
+        label: "Warm Female",
+        description: "Warm friendly female",
+        design_prompt: "A warm, gentle, friendly young woman with a smooth, natural, and reassuring conversational voice",
+    },
+    VoicePreset {
+        id: "bright_female",
+        persona_name: "마리",
+        label: "Bright Female",
+        description: "Bright lively female",
+        design_prompt: "A bright, lively, expressive young woman with a crisp, clear, and cheerful voice",
+    },
+    VoicePreset {
+        id: "calm_female",
+        persona_name: "제인",
+        label: "Calm Female",
+        description: "Composed podcast host",
+        design_prompt: "A composed, thoughtful woman in her 30s with a soft, steady, and intelligent podcast host voice",
+    },
+    VoicePreset {
+        id: "announcer_male",
+        persona_name: "스티브",
+        label: "Male Announcer",
+        description: "Calm male announcer",
+        design_prompt: "A calm, confident male announcer in his 30s with a clear, resonant, and well-paced broadcast voice",
+    },
+    VoicePreset {
+        id: "warm_male",
+        persona_name: "빌",
+        label: "Warm Male",
+        description: "Relaxed warm male",
+        design_prompt: "A warm, steady, approachable man in his 30s with a relaxed and natural conversational voice",
+    },
+    VoicePreset {
+        id: "crisp_male",
+        persona_name: "리누스",
+        label: "Crisp Male",
+        description: "Crisp decisive male",
+        design_prompt: "A crisp, articulate, decisive male speaker with a clean, focused, and energetic studio voice",
+    },
+    VoicePreset {
+        id: "deep_male",
+        persona_name: "팀",
+        label: "Deep Male",
+        description: "Deep calm narrator",
+        design_prompt: "A deep, resonant, calm male narrator with a steady, grounded, and unhurried voice",
+    },
 ];
-const SUPERTONIC_VOICES: [&str; 10] = ["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"];
+
+pub const VOXCPM2_VOICES: [&str; 8] = [
+    "announcer",
+    "warm_female",
+    "bright_female",
+    "calm_female",
+    "announcer_male",
+    "warm_male",
+    "crisp_male",
+    "deep_male",
+];
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TtsEngine {
     #[default]
-    Supertonic,
-    Kokoro,
+    VoxCpm2,
 }
 
 /// 내려받을 모델 저장소와 고정 리비전.
@@ -45,9 +110,10 @@ pub struct EngineModel {
 }
 
 impl<'de> Deserialize<'de> for TtsEngine {
-    /// 모르는 값은 설정 파일 전체를 깨지 않고 supertonic으로 본다.
+    /// 이전 설정 파일(supertonic·kokoro·qwen·ming 등)을 포함한 모든 값을 VoxCPM2로 매끄럽게 전환한다.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(Self::from_name(&String::deserialize(deserializer)?))
+        let _ = String::deserialize(deserializer)?;
+        Ok(TtsEngine::VoxCpm2)
     }
 }
 
@@ -60,43 +126,106 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
-impl TtsEngine {
-    pub const ALL: [TtsEngine; 2] = [TtsEngine::Supertonic, TtsEngine::Kokoro];
+/// `custom:<stem>` 형식의 안전한 커스텀 참조 음성 ID인지 검증한다(경로 이탈 차단).
+pub fn is_valid_custom_voice_id(voice: &str) -> bool {
+    let Some(stem) = voice.strip_prefix(CUSTOM_VOICE_PREFIX) else {
+        return false;
+    };
+    !stem.is_empty()
+        && stem.len() <= 64
+        && stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
 
-    pub fn from_name(name: &str) -> Self {
-        match name {
-            "kokoro" => TtsEngine::Kokoro,
-            _ => TtsEngine::Supertonic,
+/// `~/.vox/voices/`에서 사용자가 넣은 참조 음성 파일(`.wav`, `.flac`, `.mp3`, `.m4a`)을 찾는다.
+/// 반환값은 `custom:<파일명(확장자 제외)>` 목록이며 사전순으로 정렬된다.
+pub fn discover_custom_voices(home: &Path) -> Vec<String> {
+    let dir = VoxPaths::for_home(home).voices_directory;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_file() {
+            continue;
         }
+        let path = entry.path();
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        if !CUSTOM_VOICE_EXTENSIONS
+            .iter()
+            .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+        {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let id = format!("{CUSTOM_VOICE_PREFIX}{stem}");
+        if is_valid_custom_voice_id(&id) {
+            found.push(id);
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// 보이스 ID(`custom:<stem>`) 또는 설정의 `referenceAudio` 경로를 실제 존재하는 로컬 파일 경로로 해석한다.
+pub fn resolve_reference_audio(
+    home: &Path,
+    voice: &str,
+    configured_reference: Option<&str>,
+) -> Option<PathBuf> {
+    if is_valid_custom_voice_id(voice) {
+        let stem = voice.strip_prefix(CUSTOM_VOICE_PREFIX)?;
+        let dir = VoxPaths::for_home(home).voices_directory;
+        for ext in CUSTOM_VOICE_EXTENSIONS {
+            let candidate = dir.join(format!("{stem}.{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let raw = configured_reference.map(str::trim).filter(|s| !s.is_empty())?;
+    let path = if let Some(rest) = raw.strip_prefix("~/") {
+        home.join(rest)
+    } else {
+        let direct = PathBuf::from(raw);
+        if direct.is_absolute() {
+            direct
+        } else {
+            VoxPaths::for_home(home).voices_directory.join(direct)
+        }
+    };
+    path.is_file().then_some(path)
+}
+
+impl TtsEngine {
+    pub const ALL: [TtsEngine; 1] = [TtsEngine::VoxCpm2];
+
+    pub fn from_name(_name: &str) -> Self {
+        TtsEngine::VoxCpm2
     }
 
     pub fn as_str(self) -> &'static str {
-        match self {
-            TtsEngine::Supertonic => "supertonic",
-            TtsEngine::Kokoro => "kokoro",
-        }
+        "voxcpm2"
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            TtsEngine::Supertonic => "Supertonic",
-            TtsEngine::Kokoro => "Kokoro",
-        }
+        "VoxCPM2"
     }
 
     pub fn model(self) -> EngineModel {
-        match self {
-            TtsEngine::Kokoro => EngineModel {
-                repo: "mlx-community/Kokoro-82M-bf16",
-                revision: "a71e4d38b236d968966a2002c4c895dbd12b1c3c",
-                snapshot_bytes: 389_410_807,
-            },
-            // supertonic 1.3.1 패키지가 고정한 리비전과 같다.
-            TtsEngine::Supertonic => EngineModel {
-                repo: BASE_MODEL_REPO,
-                revision: BASE_MODEL_REVISION,
-                snapshot_bytes: 403_513_201,
-            },
+        EngineModel {
+            repo: BASE_MODEL_REPO,
+            revision: BASE_MODEL_REVISION,
+            snapshot_bytes: 3_226_617_581,
         }
     }
 
@@ -139,10 +268,7 @@ impl TtsEngine {
     }
 
     pub fn model_directory(self, home: &Path) -> PathBuf {
-        match self {
-            TtsEngine::Supertonic => RuntimePaths::for_home(home).model_directory,
-            TtsEngine::Kokoro => home.join(".vox/models/kokoro-82m-bf16"),
-        }
+        RuntimePaths::for_home(home).model_directory
     }
 
     fn marker(self) -> String {
@@ -154,52 +280,37 @@ impl TtsEngine {
         let directory = self.model_directory(home);
         std::fs::read_to_string(directory.join(READY_MARKER))
             .is_ok_and(|text| text.trim() == self.marker())
-            && (self != Self::Kokoro
-                || KOKORO_FILES.iter().all(|(name, size, _)| {
-                    directory
-                        .join(name)
-                        .metadata()
-                        .is_ok_and(|m| m.is_file() && m.len() == *size)
-                }))
+            && directory.join("config.json").is_file()
+            && directory
+                .join("model.safetensors")
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.len() > 0)
     }
 
     pub fn mark_model_ready(self, home: &Path) -> std::io::Result<()> {
         let directory = self.model_directory(home);
         std::fs::create_dir_all(&directory)?;
-        if self == Self::Kokoro {
-            use sha2::{Digest, Sha256};
-            for (name, _, expected) in KOKORO_FILES {
-                let mut file = std::fs::File::open(directory.join(name))?;
-                let mut hash = Sha256::new();
-                std::io::copy(&mut file, &mut hash)?;
-                if format!("{:x}", hash.finalize()) != expected {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("Kokoro checksum mismatch: {name}"),
-                    ));
-                }
-            }
-        }
         std::fs::write(directory.join(READY_MARKER), self.marker())
     }
 
     pub fn voices(self) -> &'static [&'static str] {
-        match self {
-            TtsEngine::Supertonic => &SUPERTONIC_VOICES,
-            TtsEngine::Kokoro => &["af_heart"],
-        }
+        &VOXCPM2_VOICES
     }
 
-    /// 워커에 넘길 supertonic 외 엔진과 모델 폴더. 모델이 준비된 것만(데몬은 내려받지 않는다).
-    pub fn ready_extra_engines(home: &Path) -> Vec<(TtsEngine, PathBuf)> {
-        Self::ALL
-            .into_iter()
-            .filter(|engine| *engine != TtsEngine::Supertonic && engine.model_ready(home))
-            .map(|engine| (engine, engine.model_directory(home)))
-            .collect()
+    pub fn preset(voice: &str) -> &'static VoicePreset {
+        let resolved = TtsEngine::VoxCpm2.resolve_voice(voice);
+        VOXCPM2_PRESETS
+            .iter()
+            .find(|preset| preset.id == resolved)
+            .unwrap_or(&VOXCPM2_PRESETS[0])
     }
 
-    /// 이 엔진이 받는 목소리 이름으로 바꾼다. 다른 엔진의 이름은 가까운 목소리로, 모르는 이름은 기본 목소리로.
+    /// 단일 엔진이므로 추가 엔진 폴더는 없다.
+    pub fn ready_extra_engines(_home: &Path) -> Vec<(TtsEngine, PathBuf)> {
+        Vec::new()
+    }
+
+    /// 이 엔진이 받는 목소리 이름으로 바꾼다. 레거시 별칭은 가까운 프리셋으로, 모르는 이름은 기본 프리셋(`announcer`)으로.
     pub fn resolve_voice(self, requested: &str) -> &'static str {
         self.known_voice(requested).unwrap_or(self.voices()[0])
     }
@@ -213,36 +324,21 @@ impl TtsEngine {
         {
             return Some(voice);
         }
-        if self == Self::Kokoro {
-            return None;
-        }
-        // 기존 설정과 세션에 저장된 화자 이름도 계속 읽는다.
+        // 기존 설정·세션·MCP 호출자(Supertonic·Qwen·Kokoro·Ming)와 하위 호환을 유지한다.
         Some(match requested.to_ascii_lowercase().as_str() {
-            "sohee" | "us_emma" => "F1",
-            "serena" | "uk_charlotte" => "F2",
-            "vivian" | "us_stella" => "F3",
-            "ono_anna" => "F4",
-            "ryan" | "us_james" => "M1",
-            "aiden" | "uk_george" => "M2",
-            "eric" => "M3",
-            "dylan" => "M4",
-            "uncle_fu" => "M5",
+            "f1" | "sohee" | "us_emma" | "af_heart" => "announcer",
+            "f2" | "serena" | "uk_charlotte" => "bright_female",
+            "f3" | "vivian" | "us_stella" => "calm_female",
+            "f4" | "ono_anna" => "warm_female",
+            "f5" => "calm_female",
+            "m1" | "ryan" | "us_james" => "announcer_male",
+            "m2" | "aiden" | "uk_george" => "warm_male",
+            "m3" | "eric" => "crisp_male",
+            "m4" | "dylan" => "crisp_male",
+            "m5" | "uncle_fu" => "deep_male",
             _ => return None,
         })
     }
-}
-
-#[cfg(test)]
-pub(crate) fn fixture_ready_kokoro(home: &Path) {
-    let directory = TtsEngine::Kokoro.model_directory(home);
-    std::fs::create_dir_all(directory.join("voices")).unwrap();
-    for (name, size, _) in KOKORO_FILES {
-        std::fs::File::create(directory.join(name))
-            .unwrap()
-            .set_len(size)
-            .unwrap();
-    }
-    std::fs::write(directory.join(READY_MARKER), TtsEngine::Kokoro.marker()).unwrap();
 }
 
 #[cfg(test)]
@@ -250,44 +346,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn engines_serialize_lowercase_and_unknown_falls_back_to_supertonic() {
+    fn voxcpm2_serializes_lowercase_and_legacy_names_migrate_cleanly() {
         assert_eq!(
-            serde_json::to_string(&TtsEngine::Kokoro).unwrap(),
-            "\"kokoro\""
+            serde_json::to_string(&TtsEngine::VoxCpm2).unwrap(),
+            "\"voxcpm2\""
         );
-        let parsed: TtsEngine = serde_json::from_str("\"supertonic\"").unwrap();
-        assert_eq!(parsed, TtsEngine::Supertonic);
-        assert_eq!(TtsEngine::from_name("nano"), TtsEngine::Supertonic);
-        assert_eq!(TtsEngine::from_name("kokoro"), TtsEngine::Kokoro);
-        assert_eq!(TtsEngine::Kokoro.resolve_voice("ryan"), "af_heart");
+        for legacy in ["\"supertonic\"", "\"kokoro\"", "\"qwen\"", "\"ming\"", "\"voxcpm2\""] {
+            let parsed: TtsEngine = serde_json::from_str(legacy).unwrap();
+            assert_eq!(parsed, TtsEngine::VoxCpm2);
+        }
+        assert_eq!(TtsEngine::from_name("supertonic"), TtsEngine::VoxCpm2);
+        assert_eq!(TtsEngine::from_name("kokoro"), TtsEngine::VoxCpm2);
+        assert_eq!(TtsEngine::from_name("voxcpm2"), TtsEngine::VoxCpm2);
     }
 
     #[test]
-    fn each_engine_has_a_pinned_model_in_its_own_directory() {
+    fn voxcpm2_has_pinned_model_and_expected_directory() {
         let home = std::path::Path::new("/h");
-        let mut directories = std::collections::HashSet::new();
-        for engine in TtsEngine::ALL {
-            let model = engine.model();
-            assert_eq!(model.revision.len(), 40, "{engine:?}");
-            assert!(directories.insert(engine.model_directory(home)));
-        }
+        let model = TtsEngine::VoxCpm2.model();
+        assert_eq!(model.repo, "mlx-community/VoxCPM2-8bit");
+        assert_eq!(model.revision.len(), 40);
+        assert_eq!(TtsEngine::VoxCpm2.download_size(), "3.23 GB");
         assert_eq!(
-            TtsEngine::Supertonic.model_directory(home),
+            TtsEngine::VoxCpm2.model_directory(home),
             crate::runtime_init::RuntimePaths::for_home(home).model_directory
         );
-        assert_eq!(
-            TtsEngine::Kokoro.model().repo,
-            "mlx-community/Kokoro-82M-bf16"
-        );
-        assert_eq!(TtsEngine::Supertonic.model().repo, "Supertone/supertonic-3");
     }
 
     #[test]
     fn snapshot_size_and_local_bytes_exclude_metadata() {
         let home = tempfile::tempdir().unwrap();
-        assert_eq!(TtsEngine::Kokoro.download_size(), "389.4 MB");
-        let engine = TtsEngine::Supertonic;
-        assert_eq!(engine.download_size(), "403.5 MB");
+        let engine = TtsEngine::VoxCpm2;
         assert_eq!(engine.downloaded_bytes(home.path()), 0);
         let root = engine.model_directory(home.path());
         let cache = root.join(".cache/huggingface/download");
@@ -295,75 +384,85 @@ mod tests {
         std::fs::write(cache.join("weights.incomplete"), [0; 100]).unwrap();
         std::fs::write(cache.join("weights.metadata"), [0; 50]).unwrap();
         std::fs::write(root.join("config.json"), "{}").unwrap();
+        std::fs::write(root.join("model.safetensors"), [1u8; 8]).unwrap();
         std::os::unix::fs::symlink(&root, root.join("loop")).unwrap();
         engine.mark_model_ready(home.path()).unwrap();
-        assert_eq!(engine.downloaded_bytes(home.path()), 102);
+        assert_eq!(engine.downloaded_bytes(home.path()), 110);
     }
 
     #[test]
-    fn model_is_ready_only_with_the_matching_marker() {
+    fn model_is_ready_only_with_marker_config_and_weights() {
         let home = tempfile::tempdir().unwrap();
-        assert!(!TtsEngine::Supertonic.model_ready(home.path()));
-        TtsEngine::Supertonic.mark_model_ready(home.path()).unwrap();
-        assert!(TtsEngine::Supertonic.model_ready(home.path()));
-        std::fs::write(
-            TtsEngine::Supertonic
-                .model_directory(home.path())
-                .join(".vox-ready"),
-            "other@rev",
-        )
-        .unwrap();
-        assert!(!TtsEngine::Supertonic.model_ready(home.path()));
-    }
-
-    #[test]
-    fn kokoro_needs_the_voice_and_weights_even_with_a_matching_marker() {
-        let home = tempfile::tempdir().unwrap();
-        let engine = TtsEngine::Kokoro;
-        let directory = engine.model_directory(home.path());
-        fixture_ready_kokoro(home.path());
+        let engine = TtsEngine::VoxCpm2;
+        let dir = engine.model_directory(home.path());
+        assert!(!engine.model_ready(home.path()));
+        engine.mark_model_ready(home.path()).unwrap();
+        assert!(!engine.model_ready(home.path()), "config·가중치 파일이 있어야 한다");
+        std::fs::write(dir.join("config.json"), "{}").unwrap();
+        assert!(!engine.model_ready(home.path()), "model.safetensors가 비어 있으면 안 된다");
+        std::fs::write(dir.join("model.safetensors"), [1u8; 4]).unwrap();
         assert!(engine.model_ready(home.path()));
-        assert_eq!(
-            TtsEngine::ready_extra_engines(home.path()),
-            vec![(engine, directory.clone())]
-        );
-        std::fs::write(directory.join("voices/af_heart.safetensors"), "").unwrap();
+        std::fs::write(dir.join(".vox-ready"), "other@rev").unwrap();
         assert!(!engine.model_ready(home.path()));
     }
 
     #[test]
-    fn base_engine_is_never_an_extra_engine() {
+    fn every_preset_voice_is_allowed_and_legacy_aliases_map() {
+        for preset in VOXCPM2_PRESETS {
+            assert!(
+                crate::voice_catalog::VoiceCatalog::allowed_voice_ids().contains(preset.id),
+                "{}",
+                preset.id
+            );
+            assert_eq!(TtsEngine::VoxCpm2.resolve_voice(preset.id), preset.id);
+            assert!(!preset.design_prompt.is_empty());
+        }
+        assert_eq!(TtsEngine::VoxCpm2.resolve_voice("F1"), "announcer");
+        assert_eq!(TtsEngine::VoxCpm2.resolve_voice("af_heart"), "announcer");
+        assert_eq!(TtsEngine::VoxCpm2.resolve_voice("ryan"), "announcer_male");
+        assert_eq!(TtsEngine::VoxCpm2.resolve_voice("M5"), "deep_male");
+        assert_eq!(TtsEngine::VoxCpm2.resolve_voice("unknown"), "announcer");
+        assert_eq!(TtsEngine::VoxCpm2.known_voice("unknown"), None);
+    }
+
+    #[test]
+    fn custom_reference_voices_are_discovered_and_validated_safely() {
         let home = tempfile::tempdir().unwrap();
-        TtsEngine::Supertonic.mark_model_ready(home.path()).unwrap();
-        assert!(TtsEngine::ready_extra_engines(home.path()).is_empty());
-    }
+        let voices_dir = VoxPaths::for_home(home.path()).voices_directory;
+        std::fs::create_dir_all(&voices_dir).unwrap();
+        std::fs::write(voices_dir.join("anchor_ko.wav"), b"RIFF").unwrap();
+        std::fs::write(voices_dir.join("studio-narrator.flac"), b"fLaC").unwrap();
+        std::fs::write(voices_dir.join("notes.txt"), b"ignore").unwrap();
+        std::fs::write(voices_dir.join("bad name.wav"), b"ignore").unwrap();
 
-    #[test]
-    fn every_engine_voice_is_an_allowed_voice_id() {
-        for engine in TtsEngine::ALL {
-            for voice in engine.voices() {
-                assert!(
-                    crate::voice_catalog::VoiceCatalog::allowed_voice_ids().contains(*voice),
-                    "{voice}"
-                );
-            }
-        }
-    }
+        assert_eq!(
+            discover_custom_voices(home.path()),
+            vec!["custom:anchor_ko", "custom:studio-narrator"]
+        );
+        assert_eq!(
+            resolve_reference_audio(home.path(), "custom:anchor_ko", None),
+            Some(voices_dir.join("anchor_ko.wav"))
+        );
+        assert_eq!(
+            resolve_reference_audio(home.path(), "custom:../etc/passwd", None),
+            None
+        );
+        assert!(!is_valid_custom_voice_id("custom:../escape"));
+        assert!(!is_valid_custom_voice_id("custom:"));
+        assert!(is_valid_custom_voice_id("custom:my_voice-01"));
 
-    #[test]
-    fn voices_keep_their_own_names_and_map_others() {
-        assert_eq!(TtsEngine::Supertonic.resolve_voice("ryan"), "M1");
-        assert_eq!(TtsEngine::Supertonic.resolve_voice("m5"), "M5");
-        assert_eq!(TtsEngine::Supertonic.resolve_voice("US_Emma"), "F1");
-        assert_eq!(TtsEngine::Supertonic.resolve_voice("UK_George"), "M2");
-        assert_eq!(TtsEngine::Supertonic.resolve_voice("serena"), "F2");
-        assert_eq!(TtsEngine::Supertonic.resolve_voice("unknown"), "F1");
-        assert_eq!(TtsEngine::Supertonic.known_voice("unknown"), None);
-        assert_eq!(TtsEngine::Supertonic.known_voice("sohee"), Some("F1"));
-        for engine in TtsEngine::ALL {
-            for voice in engine.voices() {
-                assert_eq!(engine.resolve_voice(voice), *voice, "{engine:?}");
-            }
-        }
+        // 명시적 설정 경로(상대·홈·절대)도 해석한다.
+        assert_eq!(
+            resolve_reference_audio(home.path(), "announcer", Some("anchor_ko.wav")),
+            Some(voices_dir.join("anchor_ko.wav"))
+        );
+        assert_eq!(
+            resolve_reference_audio(
+                home.path(),
+                "announcer",
+                Some("~/.vox/voices/studio-narrator.flac")
+            ),
+            Some(voices_dir.join("studio-narrator.flac"))
+        );
     }
 }

@@ -1,4 +1,6 @@
 // PCM 오디오 버퍼와 TTS 백엔드가 구현해야 하는 합성 인터페이스
+use std::path::Path;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PcmBuffer {
     pub sample_rate: f64,
@@ -6,6 +8,26 @@ pub struct PcmBuffer {
     pub samples: Vec<f32>,
     /// true면 앞 버퍼와 같은 문장의 이어지는 조각이라 문장 사이 쉼을 넣지 않는다(스트리밍 청크).
     pub continues_sentence: bool,
+}
+
+/// VoxCPM2 합성에 전달하는 제어 옵션(스타일 지시·참조 음성·CFG·확산 단계).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SynthesisOptions<'a> {
+    pub instruct: Option<&'a str>,
+    pub reference_audio: Option<&'a Path>,
+    pub cfg_value: f64,
+    pub inference_timesteps: usize,
+}
+
+impl Default for SynthesisOptions<'_> {
+    fn default() -> Self {
+        Self {
+            instruct: None,
+            reference_audio: None,
+            cfg_value: 2.0,
+            inference_timesteps: 10,
+        }
+    }
 }
 
 pub trait TtsBackend: Send + Sync {
@@ -62,6 +84,25 @@ pub trait TtsBackend: Send + Sync {
         sink: &mut dyn FnMut(PcmBuffer) -> bool,
     ) -> Result<(), TtsBackendError> {
         self.synthesize_sentences_with_style(text, voice, speed, instruct, sink)
+    }
+
+    /// VoxCPM2 제어 옵션(스타일·참조 음성·CFG·확산 단계)과 함께 문장 단위로 스트리밍 합성한다.
+    fn synthesize_sentences_with_options(
+        &self,
+        text: &str,
+        voice: &str,
+        speed: f64,
+        options: &SynthesisOptions<'_>,
+        sink: &mut dyn FnMut(PcmBuffer) -> bool,
+    ) -> Result<(), TtsBackendError> {
+        self.synthesize_sentences_on(
+            crate::tts_engine::TtsEngine::VoxCpm2,
+            text,
+            voice,
+            speed,
+            options.instruct,
+            sink,
+        )
     }
 }
 

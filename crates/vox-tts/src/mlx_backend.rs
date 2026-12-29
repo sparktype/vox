@@ -1,19 +1,23 @@
-// MLX 추론 워커(worker.py)를 자식 프로세스로 띄워 합성하는 TtsBackend
-use crate::text_prep::{clean_chunk, detect_language};
+// VoxCPM2 MLX 추론 워커(worker.py)를 자식 프로세스로 띄워 48kHz 스트리밍 합성하는 TtsBackend
+use crate::text_prep::{clean_chunk, detect_language, normalize_for_tts};
 use crate::text_splitter::TextSplitter;
 use serde_json::{json, Value};
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use vox_core::runtime_init::WORKER_PROTOCOL;
+use vox_core::tts_backend::SynthesisOptions;
 use vox_core::tts_engine::TtsEngine;
 use vox_core::{PcmBuffer, TtsBackend, TtsBackendError};
 
-const INTER_SENTENCE_SILENCE_SECONDS: f64 = 0.15;
+/// 문장 사이 기본 무음(0.35초 — VoxCPM2 0.3~0.5초 권장 범위).
+const INTER_SENTENCE_SILENCE_SECONDS: f64 = 0.35;
+static ANCHOR_COUNTER: AtomicU64 = AtomicU64::new(1);
 /// 연속 실패가 이만큼 쌓이면 백오프에 들어간다.
 const MAX_CONSECUTIVE_FAILURES: u32 = 2;
 const BACKOFF: Duration = Duration::from_secs(60);
@@ -38,8 +42,6 @@ pub struct MlxWorkerCommand {
     pub request_timeout: Duration,
     /// 워커 stderr를 이어 쓸 파일. `None`이면 읽어서 버린다.
     pub log_path: Option<PathBuf>,
-    /// 추가 엔진과 준비된 모델 폴더.
-    pub engine_dirs: Vec<(TtsEngine, PathBuf)>,
 }
 
 impl MlxWorkerCommand {
@@ -54,7 +56,6 @@ impl MlxWorkerCommand {
             event_timeout: Duration::from_secs(120),
             request_timeout: Duration::from_secs(300),
             log_path: None,
-            engine_dirs: Vec::new(),
         }
     }
 }
@@ -426,41 +427,69 @@ impl TtsBackend for MlxBackend {
         instruct: Option<&str>,
         sink: &mut dyn FnMut(PcmBuffer) -> bool,
     ) -> Result<(), TtsBackendError> {
-        self.synthesize_sentences_on(TtsEngine::Supertonic, text, voice, speed, instruct, sink)
+        let options = SynthesisOptions {
+            instruct,
+            ..SynthesisOptions::default()
+        };
+        self.synthesize_sentences_with_options(text, voice, speed, &options, sink)
     }
 
     fn synthesize_sentences_on(
         &self,
-        requested: TtsEngine,
+        _requested: TtsEngine,
         text: &str,
         voice: &str,
         speed: f64,
         instruct: Option<&str>,
         sink: &mut dyn FnMut(PcmBuffer) -> bool,
     ) -> Result<(), TtsBackendError> {
-        let Some(cleaned) = clean_chunk(text) else {
-            return Ok(());
+        let options = SynthesisOptions {
+            instruct,
+            ..SynthesisOptions::default()
         };
-        let model_dir = self
-            .cmd
-            .engine_dirs
-            .iter()
-            .find(|(engine, _)| *engine == requested)
-            .map(|(_, dir)| dir.display().to_string());
-        if (requested == TtsEngine::Kokoro && model_dir.is_none())
-            || !vox_core::VoiceCatalog::allowed_voice_ids().contains(voice)
-        {
+        self.synthesize_sentences_with_options(text, voice, speed, &options, sink)
+    }
+
+    fn synthesize_sentences_with_options(
+        &self,
+        text: &str,
+        voice: &str,
+        speed: f64,
+        options: &SynthesisOptions<'_>,
+        sink: &mut dyn FnMut(PcmBuffer) -> bool,
+    ) -> Result<(), TtsBackendError> {
+        if !vox_core::VoiceCatalog::is_allowed_voice(voice) {
             return Err(TtsBackendError::SynthesisFailed);
         }
-        let speaker = requested.resolve_voice(voice);
+        let normalized = normalize_for_tts(text);
+        let Some(cleaned) = clean_chunk(&normalized) else {
+            return Ok(());
+        };
+        let speaker = if vox_core::tts_engine::is_valid_custom_voice_id(voice) {
+            voice
+        } else {
+            TtsEngine::VoxCpm2.resolve_voice(voice)
+        };
         let lang = detect_language(&cleaned);
-        let instruct = instruct.map(str::trim).filter(|v| !v.is_empty());
-        // clean_chunk가 줄바꿈을 공백으로 합치므로 분할은 원문에서 한다.
+        let instruct = options.instruct.map(str::trim).filter(|v| !v.is_empty());
+        // 정규화된 줄바꿈·문장 경계에서 120자 이하 청크로 나눈다.
         let sentences: Vec<(String, bool)> =
-            TextSplitter::split_sentences_marked(text, TextSplitter::DEFAULT_MAX_CHARS)
+            TextSplitter::split_sentences_marked(&normalized, TextSplitter::DEFAULT_MAX_CHARS)
                 .iter()
                 .filter_map(|(s, starts)| clean_chunk(s).map(|c| (c, *starts)))
                 .collect();
+        if sentences.is_empty() {
+            return Ok(());
+        }
+
+        // 명시적 참조 음성이 없고 다문장일 때, 같은 발화의 첫 문장 음색을 2번째 문장부터 고정 앵커로 쓴다.
+        let anchor_id = (options.reference_audio.is_none() && sentences.len() > 1)
+            .then(|| format!("u{}", ANCHOR_COUNTER.fetch_add(1, Ordering::Relaxed)));
+        let ref_audio = options
+            .reference_audio
+            .map(|path| path.to_string_lossy().to_string());
+        let cfg_value = options.cfg_value.clamp(1.0, 3.5);
+        let inference_timesteps = options.inference_timesteps.clamp(4, 20);
 
         let mut slot = self.worker.lock().unwrap_or_else(|e| e.into_inner());
         for (sentence, starts_sentence) in &sentences {
@@ -478,12 +507,22 @@ impl TtsBackend for MlxBackend {
                 worker.next_id += 1;
                 let id = worker.next_id;
                 let mut request = json!({
-                    "op": "synthesize", "id": id, "text": sentence, "voice": speaker,
-                    "instruct": instruct, "speed": speed, "lang": lang,
-                    "engine": requested.as_str(),
+                    "op": "synthesize",
+                    "id": id,
+                    "text": sentence,
+                    "voice": speaker,
+                    "instruct": instruct,
+                    "speed": speed,
+                    "lang": lang,
+                    "engine": TtsEngine::VoxCpm2.as_str(),
+                    "cfg_value": cfg_value,
+                    "inference_timesteps": inference_timesteps,
                 });
-                if let Some(dir) = &model_dir {
-                    request["model_dir"] = json!(dir);
+                if let Some(ref_path) = &ref_audio {
+                    request["ref_audio"] = json!(ref_path);
+                }
+                if let Some(anchor) = &anchor_id {
+                    request["anchor_id"] = json!(anchor);
                 }
                 let outcome = self.run(worker, &request, id, !starts_sentence, &mut emitted, sink);
                 match outcome {
@@ -573,7 +612,7 @@ if mode == "stderr_flood":
     sys.stderr.write("LAST-MARKER\n"); sys.stderr.flush()
 if mode == "no_ready":
     time.sleep(30)
-out({"event": "ready", "protocol": 3 if mode == "bad_protocol" else 2, "sample_rate": 24000, "model": "fake"})
+out({"event": "ready", "protocol": 3 if mode == "bad_protocol" else 2, "sample_rate": 48000, "model": "fake"})
 q = queue.Queue()
 def reader():
     for line in sys.stdin:
@@ -722,8 +761,8 @@ while True:
     #[test]
     fn merged_synthesis_puts_silence_between_sentences() {
         let (b, _d) = backend("merge", "normal", &[]);
-        let merged = b.synthesize("첫째. 둘째.", "sohee", 1.0).unwrap();
-        let gap = (24_000.0 * INTER_SENTENCE_SILENCE_SECONDS).round() as usize;
+        let merged = b.synthesize("첫째. 둘째.", "announcer", 1.0).unwrap();
+        let gap = (48_000.0 * INTER_SENTENCE_SILENCE_SECONDS).round() as usize;
         assert_eq!(merged.samples.len(), 4 * 3 * 2 + gap);
     }
 
@@ -911,24 +950,41 @@ while True:
         assert_eq!(firsts, vec![0.25, 0.5, 0.75]);
         assert!(got
             .iter()
-            .all(|p| p.sample_rate == 24000.0 && p.channels == 1));
+            .all(|p| p.sample_rate == 48000.0 && p.channels == 1));
         // 같은 워커로 두 번째 요청도 된다.
         assert_eq!(collect(&b).1.len(), 3);
     }
 
     #[test]
-    fn passes_speed_voice_lang_and_instruct_through() {
+    fn passes_voxcpm2_options_anchor_and_normalized_text_through() {
         let dir0 = std::env::temp_dir().join(format!("vox-mlx-req-{}.log", std::process::id()));
         let _ = std::fs::remove_file(&dir0);
         let (b, _d) = backend("req", "normal", &[("REQ_LOG", &dir0)]);
-        b.synthesize_sentences_with_style("hello", "F1", 1.2, Some(" calm "), &mut |_| true)
-            .unwrap();
-        let line = std::fs::read_to_string(&dir0).unwrap();
-        let v: Value = serde_json::from_str(line.lines().next().unwrap()).unwrap();
-        assert_eq!(v["voice"], "F1");
-        assert_eq!(v["lang"], "english");
-        assert_eq!(v["speed"], 1.2);
-        assert_eq!(v["instruct"], "calm");
+        let options = SynthesisOptions {
+            instruct: Some(" warm studio voice "),
+            reference_audio: None,
+            cfg_value: 2.3,
+            inference_timesteps: 12,
+        };
+        b.synthesize_sentences_with_options(
+            "**첫째** (10GB). 둘째입니다.",
+            "F1",
+            1.2,
+            &options,
+            &mut |_| true,
+        )
+        .unwrap();
+        let requests = first_requests(&dir0);
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0]["engine"], "voxcpm2");
+        assert_eq!(requests[0]["voice"], "announcer");
+        assert_eq!(requests[0]["text"], "첫째, 10 기가바이트.");
+        assert_eq!(requests[0]["instruct"], "warm studio voice");
+        assert_eq!(requests[0]["cfg_value"], 2.3);
+        assert_eq!(requests[0]["inference_timesteps"], 12);
+        assert!(requests[0]["anchor_id"].is_string());
+        assert_eq!(requests[0]["anchor_id"], requests[1]["anchor_id"]);
+        assert!(requests[0].get("ref_audio").is_none());
     }
 
     fn first_requests(log: &Path) -> Vec<Value> {
@@ -940,52 +996,33 @@ while True:
     }
 
     #[test]
-    fn ready_engine_gets_its_own_voice_and_model_dir() {
-        let log = std::env::temp_dir().join(format!("vox-mlx-route-{}.log", std::process::id()));
+    fn passes_reference_audio_without_self_anchor_when_cloning() {
+        let log = std::env::temp_dir().join(format!("vox-mlx-clone-{}.log", std::process::id()));
         let _ = std::fs::remove_file(&log);
-        let (b, dir) = backend("route", "normal", &[("REQ_LOG", &log)]);
-        let mut cmd = Arc::try_unwrap(b.cmd).unwrap();
-        cmd.engine_dirs
-            .push((TtsEngine::Kokoro, dir.join("kokoro")));
-        let b = MlxBackend::new(cmd);
-        b.synthesize_sentences_on(TtsEngine::Kokoro, "hello", "ryan", 1.0, None, &mut |_| true)
-            .unwrap();
-        let request = &first_requests(&log)[0];
-        assert_eq!(request["engine"], "kokoro");
-        assert_eq!(request["voice"], "af_heart");
-        assert_eq!(
-            request["model_dir"],
-            dir.join("kokoro").display().to_string()
-        );
-    }
-
-    #[test]
-    fn kokoro_never_switches_engines() {
-        for mode in ["missing", "error", "crash_always"] {
-            let name = format!("kokoro-{mode}");
-            let log = std::env::temp_dir().join(format!("vox-{name}-{}.log", std::process::id()));
-            let _ = std::fs::remove_file(&log);
-            let (b, dir) = backend(&name, mode, &[("REQ_LOG", &log)]);
-            let mut cmd = Arc::try_unwrap(b.cmd).unwrap();
-            if mode != "missing" {
-                cmd.engine_dirs
-                    .push((TtsEngine::Kokoro, dir.join("kokoro")));
-            }
-            let b = MlxBackend::new(cmd);
-            assert!(b
-                .synthesize_sentences_on(TtsEngine::Kokoro, "hello", "ryan", 0.9, None, &mut |_| {
-                    true
-                })
-                .is_err());
-            if mode == "missing" {
-                assert!(!log.exists());
-            } else {
-                let requests = first_requests(&log);
-                assert!(!requests.is_empty());
-                assert!(requests
-                    .iter()
-                    .all(|r| r["engine"] == "kokoro" && r["voice"] == "af_heart"));
-            }
+        let (b, dir) = backend("clone", "normal", &[("REQ_LOG", &log)]);
+        let ref_wav = dir.join("announcer.wav");
+        std::fs::write(&ref_wav, b"RIFF").unwrap();
+        let options = SynthesisOptions {
+            instruct: Some("calm tone"),
+            reference_audio: Some(&ref_wav),
+            cfg_value: 2.0,
+            inference_timesteps: 10,
+        };
+        b.synthesize_sentences_with_options(
+            "첫째 문장. 둘째 문장.",
+            "custom:announcer",
+            1.0,
+            &options,
+            &mut |_| true,
+        )
+        .unwrap();
+        let requests = first_requests(&log);
+        assert_eq!(requests.len(), 2);
+        for req in &requests {
+            assert_eq!(req["engine"], "voxcpm2");
+            assert_eq!(req["voice"], "custom:announcer");
+            assert_eq!(req["ref_audio"], ref_wav.to_string_lossy().as_ref());
+            assert!(req.get("anchor_id").is_none());
         }
     }
 
@@ -1079,11 +1116,11 @@ while True:
     }
 
     #[test]
-    fn real_worker_fake_mode_streams_chunks() {
+    fn real_worker_fake_mode_streams_48khz_chunks() {
         let backend = real_worker_backend();
         let mut chunks = Vec::new();
         backend
-            .synthesize_sentences("가나다라마바사아자차", "sohee", 0.93, &mut |b| {
+            .synthesize_sentences("가나다라마바사아자차", "announcer", 0.93, &mut |b| {
                 chunks.push(b);
                 true
             })
@@ -1091,7 +1128,7 @@ while True:
         assert!(!chunks.is_empty());
         assert!(chunks
             .iter()
-            .all(|b| b.sample_rate == 44_100.0 && b.channels == 1));
+            .all(|b| b.sample_rate == 48_000.0 && b.channels == 1));
         let seconds: f64 = chunks
             .iter()
             .map(|b| b.samples.len() as f64 / b.sample_rate)
@@ -1101,24 +1138,6 @@ while True:
             .iter()
             .flat_map(|b| &b.samples)
             .any(|s| s.abs() > 0.01));
-    }
-
-    #[test]
-    fn real_worker_fake_mode_reports_each_engine_rate() {
-        let worker = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("runtime/worker.py");
-        let mut cmd = MlxWorkerCommand::new("python3".into(), worker, "/nonexistent".into());
-        cmd.envs.push(("VOX_WORKER_FAKE".into(), "1".into()));
-        cmd.engine_dirs
-            .push((TtsEngine::Kokoro, "/nonexistent-kokoro".into()));
-        let backend = MlxBackend::new(cmd);
-        let mut rates = Vec::new();
-        backend
-            .synthesize_sentences_on(TtsEngine::Kokoro, "가나다", "F1", 1.0, None, &mut |b| {
-                rates.push(b.sample_rate);
-                true
-            })
-            .unwrap();
-        assert!(!rates.is_empty() && rates.iter().all(|r| *r == 24_000.0));
     }
 
     #[test]

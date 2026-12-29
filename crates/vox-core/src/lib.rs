@@ -48,7 +48,7 @@ pub mod vox_version;
 pub use audio_player::{AudioPlayerError, AudioPlaying};
 pub use codex_paths::CodexPaths;
 pub use configuration::{
-    ConfigurationCommandError, ConfigurationCommands, VoxConfiguration, VoxMode,
+    ConfigurationCommandError, ConfigurationCommands, EmotionMode, VoxConfiguration, VoxMode,
 };
 pub use daemon_control::{Control, DaemonReply, Inbound};
 pub use diagnostics::{
@@ -98,7 +98,7 @@ pub use speech_envelope::{EnvelopeError, SpeechEnvelope};
 pub use speech_lane::SpeechLane;
 pub use speech_queue::{QueueDecision, SpeechQueue};
 pub use speech_request::{SpeechPriority, SpeechRequest};
-pub use tts_backend::{PcmBuffer, TtsBackend, TtsBackendError};
+pub use tts_backend::{PcmBuffer, SynthesisOptions, TtsBackend, TtsBackendError};
 pub use unix_socket::{
     is_recoverable_accept_error, DirectSpeechCommand, DirectSpeechCommandError, UnixSocketClient,
     UnixSocketError, UnixSocketServer,

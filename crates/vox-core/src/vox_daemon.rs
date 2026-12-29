@@ -1,6 +1,6 @@
 // 발화 요청 수신→큐→합성→재생을 묶는 상주 데몬 루프
 use crate::audio_player::AudioPlaying;
-use crate::configuration::{VoxConfiguration, VoxMode};
+use crate::configuration::{EmotionMode, VoxConfiguration, VoxMode};
 use crate::daemon_control::{Control, DaemonReply, Inbound};
 use crate::latency_log::{LatencyEntry, LatencyLog};
 use crate::mode_policy::{ModePolicy, SpeechSuppression};
@@ -9,7 +9,8 @@ use crate::speech_emotion::{EmotionProsody, SpeechEmotion};
 use crate::speech_lane::SpeechLane;
 use crate::speech_queue::{QueueDecision, SpeechQueue};
 use crate::speech_request::SpeechRequest;
-use crate::tts_backend::{PcmBuffer, TtsBackend};
+use crate::tts_backend::{PcmBuffer, SynthesisOptions, TtsBackend};
+use crate::tts_engine::{resolve_reference_audio, TtsEngine};
 use crate::unix_socket::{is_recoverable_accept_error, UnixSocketError};
 use crate::voice_catalog::VoiceCatalog;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -53,6 +54,7 @@ pub struct VoxDaemon<B: TtsBackend, A: AudioPlaying> {
     state: Arc<Mutex<DaemonState>>,
     history: Arc<Mutex<std::collections::VecDeque<SpeechRequest>>>,
     latency_url: Option<std::path::PathBuf>,
+    home: Option<std::path::PathBuf>,
 }
 
 impl<B: TtsBackend + 'static, A: AudioPlaying + 'static> VoxDaemon<B, A> {
@@ -79,12 +81,19 @@ impl<B: TtsBackend + 'static, A: AudioPlaying + 'static> VoxDaemon<B, A> {
             })),
             history: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             latency_url: None,
+            home: None,
         }
     }
 
     /// 재생된 발화마다 지연을 이 JSONL 파일에 남긴다.
     pub fn with_latency_log(mut self, url: std::path::PathBuf) -> Self {
         self.latency_url = Some(url);
+        self
+    }
+
+    /// 사용자 커스텀 참조 음성(`~/.vox/voices/`)을 해석할 홈 경로를 지정한다.
+    pub fn with_home(mut self, home: std::path::PathBuf) -> Self {
+        self.home = Some(home);
         self
     }
 
@@ -325,6 +334,7 @@ impl<B: TtsBackend + 'static, A: AudioPlaying + 'static> VoxDaemon<B, A> {
         let shared_state = self.state.clone();
         let history = self.history.clone();
         let latency_url = self.latency_url.clone();
+        let home = self.home.clone();
         state.worker = Some(std::thread::spawn(move || {
             Self::consume(
                 queue,
@@ -335,6 +345,7 @@ impl<B: TtsBackend + 'static, A: AudioPlaying + 'static> VoxDaemon<B, A> {
                 shared_state,
                 history,
                 latency_url,
+                home,
             );
         }));
     }
@@ -368,6 +379,7 @@ impl<B: TtsBackend + 'static, A: AudioPlaying + 'static> VoxDaemon<B, A> {
         state: Arc<Mutex<DaemonState>>,
         history: Arc<Mutex<std::collections::VecDeque<SpeechRequest>>>,
         latency_url: Option<std::path::PathBuf>,
+        home: Option<std::path::PathBuf>,
     ) {
         loop {
             if state.lock().unwrap().shutting_down {
@@ -519,7 +531,8 @@ impl<B: TtsBackend + 'static, A: AudioPlaying + 'static> VoxDaemon<B, A> {
                             let speed = if english {
                                 effective_speed
                             } else {
-                                request.envelope.speed
+                                (request.envelope.speed * current.valid_speech_speed())
+                                    .clamp(0.7, 2.0)
                             };
                             let voice = if english && request.lane == SpeechLane::Companion {
                                 VoiceCatalog::english_companion_voice(
@@ -529,38 +542,52 @@ impl<B: TtsBackend + 'static, A: AudioPlaying + 'static> VoxDaemon<B, A> {
                             } else {
                                 &request.envelope.voice
                             };
-                            // 명시한 감정·말투, 결정 요청, 조용한 모드를 기본 활기보다 우선한다.
+                            // 명시한 감정·말투, 결정 요청, 조용한 모드, calm 감정 모드를 기본 활기보다 우선한다.
                             let lively = english
                                 && request.lane == SpeechLane::Companion
                                 && !request.decision
+                                && current.emotion_mode != EmotionMode::Calm
                                 && matches!(current.mode, VoxMode::Normal | VoxMode::Verbose)
                                 && effective_tone.is_none()
                                 && effective_emotion == SpeechEmotion::Neutral;
-                            let instruct = EmotionProsody::build_instruct(
-                                if lively {
-                                    SpeechEmotion::Excited
-                                } else {
-                                    effective_emotion
-                                },
+                            let resolved_emotion = if lively {
+                                SpeechEmotion::Excited
+                            } else {
+                                effective_emotion
+                            };
+                            let ref_audio = home.as_deref().and_then(|h| {
+                                resolve_reference_audio(
+                                    h,
+                                    voice,
+                                    current.reference_audio.as_deref(),
+                                )
+                            });
+                            let voice_prompt = if ref_audio.is_some() {
+                                None
+                            } else {
+                                Some(TtsEngine::preset(voice).design_prompt)
+                            };
+                            let instruct = EmotionProsody::build_voxcpm2_instruct(
+                                voice_prompt,
+                                resolved_emotion,
+                                current.emotion_mode,
                                 effective_tone,
                                 speed,
                                 whisper,
-                                EmotionProsody::contains_hangul(text),
                             );
+                            let options = SynthesisOptions {
+                                instruct: Some(&instruct),
+                                reference_audio: ref_audio.as_deref(),
+                                cfg_value: current.emotion_mode.cfg_value(),
+                                inference_timesteps: current.valid_synthesis_steps(),
+                            };
                             // 재합성하지 않고 문장 하나의 PCM만 보관한다. 스트리밍 조각은 함께 반복한다.
                             let mut sentence = Vec::new();
-                            // 영어 엔진은 영어 듣기 모드의 영어 원문에만 쓴다. 나머지는 한국어 엔진.
-                            let engine = if english {
-                                current.english_engine
-                            } else {
-                                current.korean_engine
-                            };
-                            backend.synthesize_sentences_on(
-                                engine,
+                            backend.synthesize_sentences_with_options(
                                 text,
                                 voice,
                                 speed,
-                                Some(&instruct),
+                                &options,
                                 &mut |buffer| {
                                     if learning && english && current.english_repeat {
                                         if !buffer.continues_sentence
@@ -647,6 +674,8 @@ mod tests {
         instructs: Mutex<Vec<Option<String>>>,
         voices: Mutex<Vec<String>>,
         engines: Mutex<Vec<crate::tts_engine::TtsEngine>>,
+        ref_audios: Mutex<Vec<Option<std::path::PathBuf>>>,
+        cfgs: Mutex<Vec<f64>>,
     }
     impl RecordingBackend {
         fn new(failing_text: Option<&str>) -> Self {
@@ -657,6 +686,8 @@ mod tests {
                 instructs: Mutex::new(Vec::new()),
                 voices: Mutex::new(Vec::new()),
                 engines: Mutex::new(Vec::new()),
+                ref_audios: Mutex::new(Vec::new()),
+                cfgs: Mutex::new(Vec::new()),
             }
         }
         fn engines(&self) -> Vec<crate::tts_engine::TtsEngine> {
@@ -722,6 +753,28 @@ mod tests {
         ) -> Result<(), crate::tts_backend::TtsBackendError> {
             self.engines.lock().unwrap().push(engine);
             self.synthesize_sentences_with_style(text, voice, speed, instruct, sink)
+        }
+        fn synthesize_sentences_with_options(
+            &self,
+            text: &str,
+            voice: &str,
+            speed: f64,
+            options: &crate::tts_backend::SynthesisOptions<'_>,
+            sink: &mut dyn FnMut(crate::tts_backend::PcmBuffer) -> bool,
+        ) -> Result<(), crate::tts_backend::TtsBackendError> {
+            self.ref_audios
+                .lock()
+                .unwrap()
+                .push(options.reference_audio.map(std::path::Path::to_path_buf));
+            self.cfgs.lock().unwrap().push(options.cfg_value);
+            self.synthesize_sentences_on(
+                crate::tts_engine::TtsEngine::VoxCpm2,
+                text,
+                voice,
+                speed,
+                options.instruct,
+                sink,
+            )
         }
     }
 
@@ -1049,9 +1102,10 @@ mod tests {
         let instruct = daemon.backend.instructs.lock().unwrap()[0]
             .clone()
             .expect("instruct must be passed");
-        assert!(instruct.contains("안도감"), "{instruct}");
+        assert!(instruct.contains("relieved"), "{instruct}");
         assert!(instruct.contains("환하게 웃으며"), "{instruct}");
         assert!(!instruct.contains('<'), "{instruct}");
+        assert!(!instruct.contains('(') && !instruct.contains(')'), "{instruct}");
         wait_for_history(&daemon, 1);
         assert_eq!(daemon.history_texts(), vec!["끝<났>습니다.".to_string()]);
         daemon.shutdown();
@@ -1109,18 +1163,18 @@ mod tests {
 
         let i0 = by_text["끝났습니다."].as_deref().unwrap();
         assert!(
-            i0.contains("속삭이듯")
-                && i0.contains("생동감")
-                && i0.contains("조금 빠르고 경쾌한 속도로")
+            i0.contains("quiet whisper")
+                && i0.contains("excited")
+                && i0.contains("slightly faster")
                 && i0.contains("활기차게"),
             "{i0}"
         );
 
         let i1 = by_text["작업 완료."].as_deref().unwrap();
         assert!(
-            i1.contains("속삭이듯")
-                && i1.contains("자연스럽고 또렷한")
-                && i1.contains("천천히 여유 있는 속도로"),
+            i1.contains("quiet whisper")
+                && i1.contains("natural, clear, balanced")
+                && i1.contains("very slowly"),
             "{i1}"
         );
         assert!(!i1.contains("장난스럽게"), "{i1}");
@@ -1293,12 +1347,12 @@ mod tests {
         daemon.shutdown();
         assert_eq!(
             daemon.backend.engines(),
-            [TtsEngine::Supertonic, TtsEngine::Kokoro]
+            [TtsEngine::VoxCpm2, TtsEngine::VoxCpm2]
         );
     }
 
     #[test]
-    fn english_engine_reads_only_the_english_original_in_english_mode() {
+    fn bilingual_mode_synthesizes_english_and_korean_on_voxcpm2() {
         use crate::tts_engine::TtsEngine;
         let daemon = VoxDaemon::new(
             None,
@@ -1308,8 +1362,6 @@ mod tests {
             || VoxConfiguration {
                 english: true,
                 english_bilingual: true,
-                korean_engine: TtsEngine::Supertonic,
-                english_engine: TtsEngine::Kokoro,
                 ..Default::default()
             },
             None,
@@ -1319,13 +1371,18 @@ mod tests {
         daemon.shutdown();
         assert_eq!(
             daemon.backend.engines(),
-            [TtsEngine::Kokoro, TtsEngine::Supertonic]
+            [TtsEngine::VoxCpm2, TtsEngine::VoxCpm2]
         );
     }
 
     #[test]
-    fn without_english_mode_everything_uses_the_korean_engine() {
-        use crate::tts_engine::TtsEngine;
+    fn controllable_cloning_resolves_custom_voice_and_omits_persona_prompt() {
+        let home = tempfile::tempdir().unwrap();
+        let voices_dir = crate::paths::VoxPaths::for_home(home.path()).voices_directory;
+        std::fs::create_dir_all(&voices_dir).unwrap();
+        let clip = voices_dir.join("anchor.wav");
+        std::fs::write(&clip, b"RIFF").unwrap();
+
         let daemon = VoxDaemon::new(
             None,
             SpeechQueue::new(8, Duration::ZERO),
@@ -1333,35 +1390,44 @@ mod tests {
             RecordingAudio::new(None),
             || VoxConfiguration {
                 english: false,
-                korean_engine: TtsEngine::Supertonic,
-                english_engine: TtsEngine::Kokoro,
+                emotion_mode: EmotionMode::Expressive,
                 ..Default::default()
             },
             None,
-        );
-        daemon.submit(request(SpeechPriority::Main, "Build passed.", 0.5));
+        )
+        .with_home(home.path().to_path_buf());
+        let mut req = request(SpeechPriority::Main, "테스트 완료.", 0.5);
+        req.envelope.voice = "custom:anchor".into();
+        req.emotion = SpeechEmotion::Warm;
+        daemon.submit(req);
         daemon.backend.wait_until_count(1);
         daemon.shutdown();
-        assert_eq!(daemon.backend.engines(), [TtsEngine::Supertonic]);
+
+        assert_eq!(daemon.backend.ref_audios.lock().unwrap()[0], Some(clip));
+        assert_eq!(daemon.backend.cfgs.lock().unwrap()[0], 2.3);
+        let instruct = daemon.backend.instructs()[0].clone().unwrap();
+        assert!(instruct.contains("warm, gentle, friendly"), "{instruct}");
+        assert!(instruct.contains("vivid emotional expression"), "{instruct}");
+        assert!(!instruct.contains("broadcast announcer"), "{instruct}");
     }
 
     #[test]
     fn english_rotation_follows_session_and_invalid_config_falls_back() {
         assert_eq!(
             VoiceCatalog::english_companion_voice("rotate", "F1"),
-            "vivian"
+            "announcer"
         );
         assert_eq!(
             VoiceCatalog::english_companion_voice("rotate", "F2"),
-            "serena"
+            "bright_female"
         );
         assert_eq!(
             VoiceCatalog::english_companion_voice("rotate", "M2"),
-            "sohee"
+            "warm_male"
         );
         assert_eq!(
             VoiceCatalog::english_companion_voice("invalid", "F1"),
-            "vivian"
+            "announcer"
         );
         assert_eq!(VoiceCatalog::english_companion_voice("ryan", "F1"), "ryan");
     }

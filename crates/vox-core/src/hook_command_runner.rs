@@ -277,7 +277,7 @@ mod tests {
         let output = HookCommandRunner::run(payload, HostSource::Claude, &home);
         let text = String::from_utf8(output).unwrap();
         assert!(text.contains("speak"));
-        assert!(text.contains("M1"));
+        assert!(text.contains("announcer_male"));
         assert!(!text.contains("chorus:speak"));
         assert!(!text.contains("<!--"));
 

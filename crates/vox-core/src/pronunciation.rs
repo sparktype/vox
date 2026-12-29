@@ -5,11 +5,34 @@ pub struct Pronunciation;
 
 impl Pronunciation {
     /// 길이 내림차순·사전순으로 미리 정렬된 기본 표기. `lexicon`이 비어 있을 때 할당 없이 재사용한다.
+    /// 한국어 문장에 섞여 읽기 어색해지기 쉬운 기술 약어와 제품명을 포함한다(사용자 사전이 항상 우선).
     const DEFAULT_ENTRIES: &[(&str, &str)] = &[
         ("Codex", "코덱스"),
+        ("HTTPS", "에이치티티피에스"),
         ("Grok", "그록"),
+        ("HTML", "에이치티엠엘"),
+        ("HTTP", "에이치티티피"),
+        ("JSON", "제이슨"),
+        ("YAML", "야믈"),
+        ("API", "에이피아이"),
+        ("CLI", "씨엘아이"),
+        ("CPU", "씨피유"),
+        ("CSS", "씨에스에스"),
+        ("GPU", "지피유"),
+        ("LLM", "엘엘엠"),
         ("MCP", "엠씨피"),
+        ("PID", "피아이디"),
+        ("SDK", "에스디케이"),
+        ("SQL", "에스큐엘"),
+        ("SSH", "에스에스에이치"),
+        ("TTS", "티티에스"),
+        ("UDS", "유디에스"),
+        ("URL", "유알엘"),
         ("vox", "복스"),
+        ("CD", "씨디"),
+        ("CI", "씨아이"),
+        ("PR", "피알"),
+        ("UI", "유아이"),
     ];
 
     /// 사용자가 같은 단어를 지우거나 바꾸기 전까지 쓰는 기본 표기. 사용자 사전이 있으면 그것이 이긴다.
@@ -149,6 +172,15 @@ mod tests {
             Pronunciation::apply("MCP", &lexicon(&[("MCP", "MCP")])),
             "MCP",
             "같은 표기로 기본값을 끈다"
+        );
+        assert_eq!(
+            Pronunciation::apply("API와 SQL을 확인했습니다.", &HashMap::new()),
+            "에이피아이와 에스큐엘을 확인했습니다."
+        );
+        assert_eq!(
+            Pronunciation::apply("API", &lexicon(&[("API", "API")])),
+            "API",
+            "사용자 사전으로 개별 약어 변환을 끌 수 있다"
         );
         assert_eq!(
             Pronunciation::apply("MCP와 mcp", &lexicon(&[("mcp", "커스텀")])),

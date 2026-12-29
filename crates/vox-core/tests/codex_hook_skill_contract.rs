@@ -41,7 +41,7 @@ fn codex_native_hooks_keep_the_fixed_voice_and_session_in_compact_prompt_output(
         "UserPromptSubmit",
     );
     // 고정 목소리는 SessionStart에만 적는다. 프롬프트마다의 줄은 서버가 목소리를 채우므로 생략한다.
-    assert!(start.contains("voice M3"), "{start}");
+    assert!(start.contains("voice crisp_male"), "{start}");
     assert!(!prompt.contains("voice"), "{prompt}");
     for text in [&start, &prompt] {
         assert!(text.contains(SESSION), "{text}");
@@ -119,7 +119,12 @@ fn codex_subagent_keeps_its_role_voice_and_work_lane() {
     let event = HookAdapter::decode(&payload, HostSource::Codex).unwrap();
     let result = HookEngine::new(None).handle_at(&event, HostSource::Codex, 10);
     let text = context(&result.stdout, "SubagentStart");
-    for required in ["do not brief", "priority=subagent", "lane=work", "voice M1"] {
+    for required in [
+        "do not brief",
+        "priority=subagent",
+        "lane=work",
+        "voice announcer_male",
+    ] {
         assert!(text.contains(required), "missing {required}: {text}");
     }
     assert!(!text.contains("lane=companion"));
@@ -147,7 +152,7 @@ fn codex_installed_speak_skill_is_discoverable_for_codex_and_keeps_output_bounda
         "speech metadata must stay out of the chat body"
     );
     assert!(skill.contains("intent") && skill.contains("muted") && skill.contains("ownership"));
-    assert!(skill.contains("tone") && skill.contains("Kokoro") && skill.contains("Supertonic"));
+    assert!(skill.contains("tone") && skill.contains("VoxCPM2") && skill.contains("announcer"));
 }
 
 #[test]

@@ -58,7 +58,12 @@ impl InstallChime {
                     Self::TEXT
                 }
                 .to_string(),
-                voice: if english { "ryan" } else { "sohee" }.to_string(),
+                voice: if english {
+                    "announcer_male"
+                } else {
+                    "announcer"
+                }
+                .to_string(),
                 speed: 0.93,
                 volume: 0.85,
             },
@@ -139,7 +144,7 @@ mod tests {
             request.envelope.text,
             "설치가 끝났습니다. 이제 에이전트가 말하면 들려 드립니다."
         );
-        assert_eq!(request.envelope.voice, "sohee");
+        assert_eq!(request.envelope.voice, "announcer");
         assert_eq!(request.lane, SpeechLane::Work);
         assert_eq!(request.tone, None);
         assert_eq!(request.cue, Some(Earcon::Done));
@@ -153,7 +158,7 @@ mod tests {
             request.envelope.text,
             "Install complete. You'll now hear your agent speak."
         );
-        assert_eq!(request.envelope.voice, "ryan");
+        assert_eq!(request.envelope.voice, "announcer_male");
         assert_eq!(request.tone, None);
         assert!(request.envelope.validate().is_ok());
     }

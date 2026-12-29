@@ -9,7 +9,8 @@ const ABBREVIATIONS: &[&str] = &[
 pub struct TextSplitter;
 
 impl TextSplitter {
-    pub const DEFAULT_MAX_CHARS: usize = 160;
+    /// VoxCPM2의 안정적인 1문장 호흡을 위해 기본 청크 상한을 120자로 둔다.
+    pub const DEFAULT_MAX_CHARS: usize = 120;
 
     /// 텍스트를 문장 단위로 나누고, `max_chars`를 넘는 긴 문장은 절/공백/문자 경계에서 추가로 분할한다.
     pub fn split_sentences(text: &str, max_chars: usize) -> Vec<String> {

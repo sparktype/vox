@@ -27,8 +27,35 @@ pub struct VoiceCatalog;
 
 static ALLOWED_VOICE_IDS: LazyLock<std::collections::HashSet<String>> = LazyLock::new(|| {
     [
-        "sohee", "ryan", "aiden", "serena", "vivian", "uncle_fu", "ono_anna", "eric", "dylan",
-        "F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5", "af_heart",
+        "announcer",
+        "warm_female",
+        "bright_female",
+        "calm_female",
+        "announcer_male",
+        "warm_male",
+        "crisp_male",
+        "deep_male",
+        // 하위 호환 레거시 별칭
+        "sohee",
+        "ryan",
+        "aiden",
+        "serena",
+        "vivian",
+        "uncle_fu",
+        "ono_anna",
+        "eric",
+        "dylan",
+        "F1",
+        "F2",
+        "F3",
+        "F4",
+        "F5",
+        "M1",
+        "M2",
+        "M3",
+        "M4",
+        "M5",
+        "af_heart",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -39,37 +66,43 @@ static ASSIGNMENTS: LazyLock<HashMap<&'static str, VoiceAssignment>> = LazyLock:
     let mut map = HashMap::new();
     map.insert(
         "reviewer",
-        VoiceAssignment::new("reviewer", "M2", "빌", 0.92),
+        VoiceAssignment::new("reviewer", "warm_male", "빌", 0.92),
     );
     map.insert(
         "planner",
-        VoiceAssignment::new("planner", "M1", "스티브", 1.10),
+        VoiceAssignment::new("planner", "announcer_male", "스티브", 1.05),
     );
     map.insert(
         "builder",
-        VoiceAssignment::new("builder", "M4", "리누스", 0.95),
+        VoiceAssignment::new("builder", "crisp_male", "리누스", 0.98),
     );
-    map.insert("tester", VoiceAssignment::new("tester", "F2", "마리", 1.10));
+    map.insert(
+        "tester",
+        VoiceAssignment::new("tester", "bright_female", "마리", 1.05),
+    );
     map.insert(
         "explorer",
-        VoiceAssignment::new("explorer", "F3", "제인", 1.00),
+        VoiceAssignment::new("explorer", "calm_female", "제인", 1.00),
     );
     map.insert(
         "optimizer",
-        VoiceAssignment::new("optimizer", "M3", "일론", 1.00),
+        VoiceAssignment::new("optimizer", "crisp_male", "일론", 1.00),
     );
     map.insert(
         "guardian",
-        VoiceAssignment::new("guardian", "M5", "팀", 0.88),
+        VoiceAssignment::new("guardian", "deep_male", "팀", 0.90),
     );
-    map.insert("ops", VoiceAssignment::new("ops", "F4", "셰릴", 1.05));
+    map.insert(
+        "ops",
+        VoiceAssignment::new("ops", "warm_female", "셰릴", 1.02),
+    );
     map.insert(
         "specialist",
-        VoiceAssignment::new("specialist", "F5", "리사", 0.88),
+        VoiceAssignment::new("specialist", "calm_female", "리사", 0.92),
     );
     map.insert(
         "default",
-        VoiceAssignment::new("default", "F1", "연아", 0.93),
+        VoiceAssignment::new("default", "announcer", "연아", 0.95),
     );
     map
 });
@@ -212,21 +245,24 @@ impl VoiceCatalog {
     // 기존 세션 순서를 재사용해 같은 세션의 영어 도우미 목소리를 유지한다.
     pub(crate) fn english_companion_voice<'a>(configured: &'a str, session_voice: &str) -> &'a str {
         if configured == "rotate" {
-            let index = crate::session_voice_rotation::SessionVoiceRotation::ORDER
-                .iter()
-                .position(|id| *id == session_voice)
-                .unwrap_or(0);
-            let voices = ["vivian", "serena", "sohee", "ono_anna"];
-            voices[index % voices.len()]
-        } else if crate::voice_catalog::VoiceCatalog::allowed_voice_ids().contains(configured) {
+            let resolved = crate::tts_engine::TtsEngine::VoxCpm2.resolve_voice(session_voice);
+            let order = crate::session_voice_rotation::SessionVoiceRotation::ORDER;
+            let index = order.iter().position(|id| *id == resolved).unwrap_or(0);
+            order[index % order.len()]
+        } else if Self::is_allowed_voice(configured) {
             configured
         } else {
-            "vivian"
+            "announcer"
         }
     }
 
     pub fn allowed_voice_ids() -> &'static std::collections::HashSet<String> {
         &ALLOWED_VOICE_IDS
+    }
+
+    /// 내장 프리셋·레거시 별칭 또는 `custom:<stem>` 참조 음성 ID면 허용한다.
+    pub fn is_allowed_voice(voice: &str) -> bool {
+        ALLOWED_VOICE_IDS.contains(voice) || crate::tts_engine::is_valid_custom_voice_id(voice)
     }
 
     pub fn assignment(agent_type: Option<&str>) -> VoiceAssignment {
@@ -251,7 +287,7 @@ impl VoiceCatalog {
     ) -> VoiceAssignment {
         let Some(voice) = category_voices
             .get(&assignment.category)
-            .filter(|v| ALLOWED_VOICE_IDS.contains(*v))
+            .filter(|v| Self::is_allowed_voice(v))
         else {
             return assignment;
         };
@@ -263,36 +299,26 @@ impl VoiceCatalog {
     }
 
     pub fn persona_for_voice(voice: &str) -> VoiceAssignment {
-        if let Some(assignment) = ASSIGNMENTS
-            .values()
-            .find(|assignment| assignment.voice == voice)
-        {
-            return assignment.clone();
-        }
-        let alias = match voice {
-            "sohee" => Some("F1"),
-            "serena" => Some("F2"),
-            "vivian" => Some("F3"),
-            "ono_anna" => Some("F4"),
-            "ryan" => Some("M1"),
-            "aiden" => Some("M2"),
-            "eric" => Some("M3"),
-            "dylan" => Some("M4"),
-            "uncle_fu" => Some("M5"),
-            _ => None,
-        };
-        if let Some(alias) = alias {
-            if let Some(assignment) = ASSIGNMENTS
-                .values()
-                .find(|assignment| assignment.voice == alias)
-            {
-                return VoiceAssignment {
-                    voice: voice.to_string(),
-                    ..assignment.clone()
-                };
+        if let Some(stem) = voice.strip_prefix(crate::tts_engine::CUSTOM_VOICE_PREFIX) {
+            if crate::tts_engine::is_valid_custom_voice_id(voice) {
+                return VoiceAssignment::new("custom", voice, stem, 0.95);
             }
         }
-        ASSIGNMENTS["default"].clone()
+        let preset = crate::tts_engine::TtsEngine::preset(voice);
+        let category = ASSIGNMENTS
+            .values()
+            .find(|assignment| assignment.voice == preset.id)
+            .map(|a| a.category.as_str())
+            .unwrap_or("default");
+        VoiceAssignment {
+            category: category.to_string(),
+            voice: voice.to_string(),
+            name: preset.persona_name.to_string(),
+            baseline_speed: ASSIGNMENTS
+                .get(category)
+                .map(|a| a.baseline_speed)
+                .unwrap_or(0.95),
+        }
     }
 
     pub fn context(event: &HookEvent, source: HostSource, session_voice: Option<&str>) -> String {
@@ -313,7 +339,7 @@ impl VoiceCatalog {
         );
         let tool = Self::tool_reference(source);
         let priority = Self::recommended_priority(event.name);
-        let companion = Self::persona_for_voice(session_voice.unwrap_or("F1"));
+        let companion = Self::persona_for_voice(session_voice.unwrap_or("announcer"));
 
         match event.name {
             // 프롬프트마다 들어가므로 짧게 둔다. 전체 계약은 SessionStart 지침과 도구 설명에 있다.
@@ -403,8 +429,12 @@ mod tests {
     #[test]
     fn english_voice_keeps_any_engine_voice() {
         assert_eq!(
-            VoiceCatalog::english_companion_voice("af_heart", "ryan"),
-            "af_heart"
+            VoiceCatalog::english_companion_voice("announcer", "ryan"),
+            "announcer"
+        );
+        assert_eq!(
+            VoiceCatalog::english_companion_voice("custom:studio_ko", "ryan"),
+            "custom:studio_ko"
         );
         assert_eq!(
             VoiceCatalog::english_companion_voice("serena", "ryan"),
@@ -412,25 +442,29 @@ mod tests {
         );
         assert_eq!(
             VoiceCatalog::english_companion_voice("nope", "ryan"),
-            "vivian"
+            "announcer"
+        );
+        assert_eq!(
+            VoiceCatalog::english_companion_voice("rotate", "ryan"),
+            "announcer_male"
         );
     }
 
     #[test]
     fn preserves_voice_routing() {
         let cases = [
-            ("code-reviewer", "M2"),
-            ("planner", "M1"),
-            ("feature-builder", "M4"),
-            ("e2e-runner", "F2"),
-            ("explore", "F3"),
-            ("code-simplifier", "M2"),
-            ("security-reviewer", "M2"),
-            ("performance-optimizer", "M3"),
-            ("dependency-expert", "F5"),
-            ("unknown-agent", "F1"),
-            ("Plan", "M1"),
-            ("Task", "F3"),
+            ("code-reviewer", "warm_male"),
+            ("planner", "announcer_male"),
+            ("feature-builder", "crisp_male"),
+            ("e2e-runner", "bright_female"),
+            ("explore", "calm_female"),
+            ("code-simplifier", "warm_male"),
+            ("security-reviewer", "warm_male"),
+            ("performance-optimizer", "crisp_male"),
+            ("dependency-expert", "calm_female"),
+            ("unknown-agent", "announcer"),
+            ("Plan", "announcer_male"),
+            ("Task", "calm_female"),
         ];
         for (agent_type, voice) in cases {
             assert_eq!(
@@ -442,7 +476,7 @@ mod tests {
     }
 
     #[test]
-    fn roles_use_distinct_voices() {
+    fn roles_use_voxcpm2_preset_voices() {
         let roles = [
             "reviewer",
             "planner",
@@ -459,17 +493,22 @@ mod tests {
             .iter()
             .map(|r| VoiceCatalog::assignment(Some(r)))
             .collect();
-        let voices: std::collections::HashSet<_> =
-            assignments.iter().map(|a| a.voice.clone()).collect();
         let names: std::collections::HashSet<_> =
             assignments.iter().map(|a| a.name.clone()).collect();
-        assert_eq!(voices.len(), roles.len());
         assert_eq!(names.len(), roles.len());
+        for a in &assignments {
+            assert!(
+                crate::tts_engine::VOXCPM2_VOICES.contains(&a.voice.as_str()),
+                "{}: {}",
+                a.category,
+                a.voice
+            );
+        }
         let reviewer = VoiceCatalog::assignment(Some("reviewer"));
-        assert_eq!(reviewer.voice, "M2");
+        assert_eq!(reviewer.voice, "warm_male");
         assert_eq!(reviewer.name, "빌");
         assert_eq!(reviewer.baseline_speed, 0.92);
-        assert_eq!(VoiceCatalog::assignment(Some("optimizer")).voice, "M3");
+        assert_eq!(VoiceCatalog::assignment(Some("optimizer")).voice, "crisp_male");
         assert_eq!(VoiceCatalog::assignment(Some("optimizer")).name, "일론");
     }
 
@@ -625,7 +664,7 @@ mod tests {
         };
         let text = VoiceCatalog::context(&event, HostSource::Claude, None);
         assert!(text.contains("mcp__vox__speak"));
-        assert!(text.contains("F1"));
+        assert!(text.contains("announcer"));
         assert!(
             text.to_lowercase().contains("silence")
                 || text.contains("침묵")
@@ -648,7 +687,7 @@ mod tests {
         };
         let text = VoiceCatalog::context(&event, HostSource::Claude, None);
         assert!(text.contains("subagent"));
-        assert!(text.contains("M1"));
+        assert!(text.contains("announcer_male"));
         assert!(text.contains("work") || text.contains("priority"));
         assert!(text.contains("do not brief"));
         assert!(text.contains("when your work is done"));
@@ -760,23 +799,23 @@ mod tests {
 
     #[test]
     fn category_voices_override_the_role_voice_and_name() {
-        let text = subagent_context("code-reviewer", &voices(&[("reviewer", "F3")]));
-        assert!(text.contains("voice F3 (제인)"), "{text}");
-        assert!(!text.contains("M2"), "{text}");
+        let text = subagent_context("code-reviewer", &voices(&[("reviewer", "calm_female")]));
+        assert!(text.contains("voice calm_female (제인)"), "{text}");
+        assert!(!text.contains("warm_male"), "{text}");
     }
 
     #[test]
     fn category_voices_ignore_unknown_voice_ids_and_other_categories() {
         let invalid = subagent_context("code-reviewer", &voices(&[("reviewer", "X9")]));
-        assert!(invalid.contains("voice M2 (빌)"), "{invalid}");
-        let other = subagent_context("code-reviewer", &voices(&[("planner", "F3")]));
-        assert!(other.contains("voice M2 (빌)"), "{other}");
+        assert!(invalid.contains("voice warm_male (빌)"), "{invalid}");
+        let other = subagent_context("code-reviewer", &voices(&[("planner", "calm_female")]));
+        assert!(other.contains("voice warm_male (빌)"), "{other}");
     }
 
     #[test]
     fn category_voices_can_override_the_default_category() {
-        let text = subagent_context("unknown-agent", &voices(&[("default", "M5")]));
-        assert!(text.contains("voice M5 (팀)"), "{text}");
+        let text = subagent_context("unknown-agent", &voices(&[("default", "deep_male")]));
+        assert!(text.contains("voice deep_male (팀)"), "{text}");
     }
 
     #[test]
@@ -795,22 +834,49 @@ mod tests {
         let text = VoiceCatalog::context_with_voices(
             &event,
             HostSource::Claude,
-            Some("F4"),
-            &voices(&[("reviewer", "F3")]),
+            Some("warm_female"),
+            &voices(&[("reviewer", "calm_female")]),
         );
-        assert!(text.contains("voice F4 (셰릴)"), "{text}");
+        assert!(text.contains("voice warm_female (소희)"), "{text}");
     }
 
     #[test]
-    fn allowed_voice_ids_includes_legacy_aliases_and_engine_voices() {
+    fn allowed_voice_ids_includes_voxcpm2_presets_legacy_aliases_and_custom_voices() {
         let allowed = VoiceCatalog::allowed_voice_ids();
         assert!(!allowed.contains("US_Emma"));
         for voice in [
-            "sohee", "ryan", "aiden", "serena", "vivian", "uncle_fu", "ono_anna", "eric", "dylan",
-            "F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5",
+            "announcer",
+            "warm_female",
+            "bright_female",
+            "calm_female",
+            "announcer_male",
+            "warm_male",
+            "crisp_male",
+            "deep_male",
+            "sohee",
+            "ryan",
+            "aiden",
+            "serena",
+            "vivian",
+            "uncle_fu",
+            "ono_anna",
+            "eric",
+            "dylan",
+            "F1",
+            "F2",
+            "F3",
+            "F4",
+            "F5",
+            "M1",
+            "M2",
+            "M3",
+            "M4",
+            "M5",
         ] {
             assert!(allowed.contains(voice), "missing {voice}");
         }
+        assert!(VoiceCatalog::is_allowed_voice("custom:my_anchor"));
+        assert!(!VoiceCatalog::is_allowed_voice("custom:../bad"));
         assert_eq!(VoiceCatalog::persona_for_voice("ryan").voice, "ryan");
         assert_eq!(VoiceCatalog::persona_for_voice("sohee").voice, "sohee");
     }

@@ -2,7 +2,7 @@
 
 [Start with the user guide](README.md) for a first voice test and a tour of the settings. This reference covers host setup, configuration files, and the agent speech tools.
 
-vox runs a background service on Apple Silicon Macs. It uses Supertonic for Korean and Kokoro by default for English. The agent writes the text and calls the MCP `speak` tool.
+vox runs a background service on Apple Silicon Macs. It uses **VoxCPM2** (48 kHz streaming via MLX) for Korean, English, and mixed speech. The agent writes the text and calls the MCP `speak` tool.
 
 ## First installation
 
@@ -32,7 +32,7 @@ If you already run debrief, follow the [migration steps](README.md#migrate-from-
 
 After `vox install`:
 
-1. `vox init` prepares the voice runtime under `~/.vox/runtime/` and downloads the pinned Supertonic and Kokoro models under `~/.vox/models/`. If `vox doctor` reports `runtime.*` problems, run `vox init --repair`.
+1. `vox init` prepares the voice runtime under `~/.vox/runtime/` and downloads the pinned VoxCPM2-8bit model under `~/.vox/models/voxcpm2-8bit/`. If `vox doctor` reports `runtime.*` problems, run `vox init --repair`.
 2. LaunchAgent (`com.vox.tts`) starts `vox daemon` (or run `vox start`).
 3. Confirm MCP server `vox` is registered for your host(s).
 4. **Claude Code:** restart the app so `mcp__vox__speak` and `mcp__vox__install` appear. Skills: `~/.claude/skills/vox-{install,speak}`.
@@ -53,7 +53,7 @@ vox install --repair
 
 ```sh
 vox status [--line]
-vox ui                          # all settings: Daemon, General, Briefing, Korean, English tabs (Tab to switch, arrows change, r restart, i install, q close)
+vox ui                          # all settings: Daemon, General, Briefing, Voice, English tabs (Tab to switch, arrows change, r restart, i install, q close)
 vox session off|on|list|clear   # mute only the chat that sends the next prompt within 5 minutes
 vox skip [--all]
 vox replay [n]
@@ -81,15 +81,14 @@ Settings live in `~/.vox/config.json`, and downloaded models live in `~/.vox/mod
 
 | Key | Where |
 | --- | --- |
-| `english`, `muted`, `mode`, `companionEnabled`, `dndSync`, `micSync` | `vox ui` General tab |
+| `english`, `muted`, `mode`, `companionEnabled`, `nightWhisper`, `dndSync`, `micSync` | `vox ui` General tab |
 | `briefingStyle`, `briefingStart`, `briefingResume`, `progressIntervalSeconds` | `vox ui` Briefing tab |
-| `englishSpeed`, `englishLevel`, `englishTerms`, `englishRepeat`, `englishBilingual`, `shadowingMs` | `vox ui` English tab |
-| `koreanEngine`, `companionVoice` | `vox ui` → Korean |
-| `englishEngine`, `englishVoice` | `vox ui` → English |
+| `companionVoice`, `emotionMode`, `speechSpeed`, `synthesisSteps` | `vox ui` Voice tab |
+| `englishVoice`, `englishSpeed`, `englishLevel`, `englishTerms`, `englishRepeat`, `englishBilingual`, `shadowingMs` | `vox ui` English tab |
 
-Choose `kokoro` or `supertonic` in the English tab. Korean uses `supertonic`. Use **Download model** to install the selected model and restart the daemon to load it.
+Drop custom reference clips (`.wav`, `.flac`, `.mp3`, `.m4a`) into `~/.vox/voices/` to select `custom:<name>` in `vox ui` or set `"referenceAudio"` in `config.json` for Controllable Cloning.
 
-`volumeCeilings`, `categoryVoices`, `voiceSpeeds`, `companionVoice`, `nightWhisper`, `earcons`, `briefingReminder`, `permissionRelay`, and `pronunciations` (defaults: `vox` → `복스`, plus Codex/Grok/MCP) are stored in the same file. Playback uses the voice on each `speak` call. Companion playback follows `companionVoice` if set, otherwise the per-session rotation in `~/Library/Application Support/vox/session-voices.json`. Work-lane roles use the [voice catalog](crates/vox-core/src/voice_catalog.rs).
+`volumeCeilings`, `categoryVoices`, `voiceSpeeds`, `companionVoice`, `referenceAudio`, `emotionMode`, `speechSpeed`, `synthesisSteps`, `nightWhisper`, `earcons`, `briefingReminder`, `permissionRelay`, and `pronunciations` (defaults cover `vox`, `Codex`, `Grok`, `MCP`, `API`, `SQL`, `CLI`, `URL`, etc.) are stored in the same file. Playback uses the voice on each `speak` call. Companion playback follows `companionVoice` if set, otherwise the per-session rotation in `~/Library/Application Support/vox/session-voices.json`. Work-lane roles use the [voice catalog](crates/vox-core/src/voice_catalog.rs).
 
 Host wiring is separate. `vox install` writes absolute paths. `vox install` (the `--repair` flag is accepted for compatibility; every install is an idempotent repair) rewrites owned files and leaves a file alone when its digest no longer matches the install manifest.
 
@@ -130,10 +129,10 @@ The stdio server supports MCP 2026-07-28 discovery and legacy initialization. Re
 - After writing, changing, or analyzing code, the next action names what you must verify yourself (behavior change, deletion, security or data path, an assumption, how to check or undo), so you keep code ownership and cognitive debt stays low. Trivial changes and subagents skip this.
 - **Silence only** if nothing new and no next action. No file lists or checklists.
 - Only `text` is required (≤ 800 chars). Optional:
-  - `voice`: legacy voice names (`sohee`, `ryan`, `aiden`, `serena`, `vivian`, `eric`, `dylan`, `ono_anna`, `uncle_fu`) or Supertonic voices `F1`–`M5`; on `lane=companion` the server uses `companionVoice` if set, else one rotating voice per `session` (without a session, the requested voice or `F1`), so omit it; work lane uses the voice you pass
-  - `emotion`: 10 values (`neutral`, `warm`, `focused`, `concerned`, `relieved`, `tired`, `excited`, `calm`, `urgent`, `curious`) — mapped to inter-sentence pauses and volume shaping
-  - `tone`: companion lane only, up to 200 characters of natural-language delivery guidance such as `"calm and reassuring"`, combined with `emotion`, `speed`, and `nightWhisper`
-  - `speed`: 0.7–2.0 (default `0.93`) — pacing cue in `instruct`, also passed to the model's `speed` argument
+  - `voice`: VoxCPM2 presets (`announcer`, `warm_female`, `bright_female`, `calm_female`, `announcer_male`, `warm_male`, `crisp_male`, `deep_male`), `custom:<name>` from `~/.vox/voices/`, or legacy aliases (`sohee`–`uncle_fu`, `F1`–`M5`, `af_heart`); on `lane=companion` the server uses `companionVoice` if set, else one rotating voice per `session`, so omit it; work lane uses the voice you pass
+  - `emotion`: 10 values (`neutral`, `warm`, `focused`, `concerned`, `relieved`, `tired`, `excited`, `calm`, `urgent`, `curious`) — applied directly in the VoxCPM2 control prompt along with inter-sentence pauses and volume shaping
+  - `tone`: companion lane only, up to 200 characters of natural-language delivery guidance such as `"calm and reassuring"`, applied directly by VoxCPM2 together with `emotion`, `emotionMode`, `speed`, and `nightWhisper`
+  - `speed`: 0.7–2.0 (default `0.93`) — mapped to 5-tier pacing cues in the VoxCPM2 control prompt
   - `volume`: 0.0–1.0 (default `0.85`)
   - `priority`: `main` (default) or `subagent`
   - `lane`: `companion` (default) or `work`

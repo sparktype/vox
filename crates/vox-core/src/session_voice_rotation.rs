@@ -13,8 +13,16 @@ pub struct SessionVoiceRotation {
 }
 
 impl SessionVoiceRotation {
-    pub const ORDER: [&'static str; 10] =
-        ["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"];
+    pub const ORDER: [&'static str; 8] = [
+        "announcer",
+        "warm_female",
+        "bright_female",
+        "calm_female",
+        "announcer_male",
+        "warm_male",
+        "crisp_male",
+        "deep_male",
+    ];
     pub const RETAINED_SESSION_LIMIT: usize = 128;
 
     fn default_order_of_claims() -> Vec<String> {
@@ -184,7 +192,7 @@ mod tests {
                 .map(|s| s.to_string())
                 .collect::<Vec<_>>()
         );
-        assert_eq!(state.claim("session-wrap"), "F1");
+        assert_eq!(state.claim("session-wrap"), "announcer");
         let order_set: std::collections::HashSet<_> = SessionVoiceRotation::ORDER
             .iter()
             .map(|s| s.to_string())
@@ -198,10 +206,10 @@ mod tests {
     #[test]
     fn same_session_keeps_its_voice() {
         let mut state = SessionVoiceRotation::new();
-        assert_eq!(state.claim("alpha"), "F1");
-        assert_eq!(state.claim("beta"), "F2");
-        assert_eq!(state.claim("alpha"), "F1");
-        assert_eq!(state.claim("gamma"), "F3");
+        assert_eq!(state.claim("alpha"), "announcer");
+        assert_eq!(state.claim("beta"), "warm_female");
+        assert_eq!(state.claim("alpha"), "announcer");
+        assert_eq!(state.claim("gamma"), "bright_female");
     }
 
     #[test]
@@ -210,10 +218,10 @@ mod tests {
         let url = dir.path().join("sub").join("voices.json");
 
         let first = SessionVoiceStore::new(url.clone());
-        assert_eq!(first.claim("alpha").unwrap(), "F1");
+        assert_eq!(first.claim("alpha").unwrap(), "announcer");
         let second = SessionVoiceStore::new(url.clone());
-        assert_eq!(second.claim("beta").unwrap(), "F2");
-        assert_eq!(second.claim("alpha").unwrap(), "F1");
+        assert_eq!(second.claim("beta").unwrap(), "warm_female");
+        assert_eq!(second.claim("alpha").unwrap(), "announcer");
 
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
@@ -236,10 +244,10 @@ mod tests {
         let url = dir.path().join("voices.json");
         let store = SessionVoiceStore::new(url.clone());
 
-        assert_eq!(store.claim("alpha").unwrap(), "F1");
+        assert_eq!(store.claim("alpha").unwrap(), "announcer");
         use std::os::unix::fs::MetadataExt;
         let inode_before = std::fs::metadata(&url).unwrap().ino();
-        assert_eq!(store.claim("alpha").unwrap(), "F1");
+        assert_eq!(store.claim("alpha").unwrap(), "announcer");
         let inode_after = std::fs::metadata(&url).unwrap().ino();
         assert_eq!(
             inode_before, inode_after,

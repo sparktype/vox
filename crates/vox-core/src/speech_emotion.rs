@@ -1,4 +1,5 @@
-// 도우미 발화의 감정 상태(닫힌 enum), 자연어 instruct 생성, 볼륨·쉼표 바이어스
+// 도우미 발화의 감정 상태(닫힌 enum), VoxCPM2 자연어 instruct 생성, 볼륨·쉼표 바이어스
+use crate::configuration::EmotionMode;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,19 +85,19 @@ impl EmotionProsody {
         )
     }
 
-    /// 문장 사이 무음 길이(초).
+    /// 문장 사이 무음 길이(초). VoxCPM2 호흡 안정성(0.3~0.5초 권장)에 맞춘다.
     pub fn pause_seconds(emotion: SpeechEmotion) -> f64 {
         match emotion {
-            SpeechEmotion::Urgent => 0.08,
-            SpeechEmotion::Focused => 0.12,
-            SpeechEmotion::Excited => 0.15,
-            SpeechEmotion::Curious => 0.25,
-            SpeechEmotion::Neutral => 0.30,
-            SpeechEmotion::Relieved => 0.50,
-            SpeechEmotion::Warm => 0.60,
-            SpeechEmotion::Calm => 0.75,
-            SpeechEmotion::Concerned => 0.80,
-            SpeechEmotion::Tired => 1.05,
+            SpeechEmotion::Urgent => 0.25,
+            SpeechEmotion::Focused => 0.30,
+            SpeechEmotion::Excited => 0.30,
+            SpeechEmotion::Curious => 0.32,
+            SpeechEmotion::Neutral => 0.35,
+            SpeechEmotion::Relieved => 0.40,
+            SpeechEmotion::Warm => 0.45,
+            SpeechEmotion::Calm => 0.48,
+            SpeechEmotion::Concerned => 0.50,
+            SpeechEmotion::Tired => 0.65,
         }
     }
 
@@ -110,11 +111,12 @@ impl EmotionProsody {
         })
     }
 
-    /// 에이전트가 넘긴 자유 형식 `tone` 문자열에서 `<`, `>`, 제어 문자를 제거하고 공백을 정규화한다.
+    /// 에이전트가 넘긴 자유 형식 `tone` 문자열에서 `<`, `>`, `(`, `)`, 제어 문자를 제거하고 공백을 정규화한다.
+    /// VoxCPM2는 `(instruct)text` 구문을 쓰므로 괄호 중첩을 사전에 차단한다.
     pub fn sanitize_tone(tone: &str) -> Option<String> {
         let stripped: String = tone
             .chars()
-            .filter(|c| !matches!(c, '<' | '>') && !c.is_control())
+            .filter(|c| !matches!(c, '<' | '>' | '(' | ')') && !c.is_control())
             .collect();
         let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
         (!collapsed.is_empty()).then_some(collapsed)
@@ -219,6 +221,76 @@ impl EmotionProsody {
         }
     }
 
+    /// VoxCPM2 전용 `(instruct)text` 제어 프롬프트를 생성한다.
+    /// - `voice_prompt`가 `Some`이면 Voice Design 모드(화자 정체성 + 감정/속도/어조).
+    /// - `voice_prompt`가 `None`이면 Controllable Cloning 모드(참조 음성이 음색을 담당하고, 프롬프트는 감정/속도/어조만 제어).
+    pub fn build_voxcpm2_instruct(
+        voice_prompt: Option<&str>,
+        emotion: SpeechEmotion,
+        emotion_mode: EmotionMode,
+        tone: Option<&str>,
+        speed: f64,
+        whisper: bool,
+    ) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(persona) = voice_prompt.map(str::trim).filter(|s| !s.is_empty()) {
+            parts.push(persona.to_string());
+        }
+        if whisper {
+            parts.push("speaking in a very soft, gentle, quiet whisper".to_string());
+        }
+
+        let emotion_cue = if emotion_mode == EmotionMode::Calm && emotion != SpeechEmotion::Urgent {
+            "in a calm, steady, clear, and composed broadcast tone"
+        } else {
+            match emotion {
+                SpeechEmotion::Neutral => "in a natural, clear, balanced studio tone",
+                SpeechEmotion::Warm => "in a warm, gentle, friendly tone with a subtle smile",
+                SpeechEmotion::Focused => "in a focused, crisp, steady, and articulate tone",
+                SpeechEmotion::Concerned => {
+                    "in a serious, careful, yet composed tone conveying concern"
+                }
+                SpeechEmotion::Relieved => {
+                    "in a lighter, brighter, genuinely relieved and welcoming tone"
+                }
+                SpeechEmotion::Tired => "in a slightly weary yet calm, low, and unhurried tone",
+                SpeechEmotion::Excited => {
+                    "in a bright, energetic, genuinely excited and lively tone"
+                }
+                SpeechEmotion::Calm => "in a deeply calm, soothing, steady, and gentle tone",
+                SpeechEmotion::Urgent => {
+                    "in an urgent, clear, firm tone that commands immediate attention"
+                }
+                SpeechEmotion::Curious => "with a bright, intrigued, and curious inflection",
+            }
+        };
+        parts.push(emotion_cue.to_string());
+
+        if emotion_mode == EmotionMode::Expressive && !whisper {
+            parts.push("with rich, vivid emotional expression".to_string());
+        }
+
+        if speed <= 0.80 {
+            parts.push("speaking very slowly and deliberately".to_string());
+        } else if speed <= 0.90 {
+            parts.push("speaking slightly slowly and clearly".to_string());
+        } else if speed >= 1.26 {
+            parts.push("speaking briskly at a fast pace".to_string());
+        } else if speed >= 1.09 {
+            parts.push("speaking slightly faster and crisply".to_string());
+        }
+
+        if let Some(custom_tone) = tone.and_then(Self::sanitize_tone) {
+            parts.push(custom_tone);
+        }
+
+        parts
+            .join(", ")
+            .chars()
+            .filter(|c| !matches!(c, '(' | ')'))
+            .collect()
+    }
+
     /// 하위 호환 래퍼: 태그 주입 없이 본문만 정제한다.
     pub fn spoken_text(_emotion: SpeechEmotion, text: &str) -> String {
         Self::sanitize_text(text)
@@ -317,7 +389,7 @@ mod tests {
         .to_vec();
         assert_eq!(
             pauses,
-            vec![0.08, 0.12, 0.15, 0.25, 0.30, 0.50, 0.60, 0.75, 0.80, 1.05]
+            vec![0.25, 0.30, 0.30, 0.32, 0.35, 0.40, 0.45, 0.48, 0.50, 0.65]
         );
     }
 
@@ -358,10 +430,42 @@ mod tests {
     #[test]
     fn sanitize_tone_strips_brackets_controls_and_collapses_whitespace() {
         assert_eq!(
-            EmotionProsody::sanitize_tone("  <따뜻하고>   경쾌하게\x07 "),
-            Some("따뜻하고 경쾌하게".to_string())
+            EmotionProsody::sanitize_tone("  <따뜻하고> (차분히)   경쾌하게\x07 "),
+            Some("따뜻하고 차분히 경쾌하게".to_string())
         );
-        assert_eq!(EmotionProsody::sanitize_tone("   <> \x00  "), None);
+        assert_eq!(EmotionProsody::sanitize_tone("   <>() \x00  "), None);
+    }
+
+    #[test]
+    fn build_voxcpm2_instruct_supports_voice_design_cloning_modes_and_speed_tiers() {
+        let design = EmotionProsody::build_voxcpm2_instruct(
+            Some("A calm female announcer"),
+            SpeechEmotion::Warm,
+            EmotionMode::Expressive,
+            Some("like a podcast (host)"),
+            0.85,
+            false,
+        );
+        assert!(design.contains("A calm female announcer"), "{design}");
+        assert!(design.contains("warm, gentle, friendly"), "{design}");
+        assert!(design.contains("vivid emotional expression"), "{design}");
+        assert!(design.contains("slightly slowly"), "{design}");
+        assert!(design.contains("like a podcast host"), "{design}");
+        assert!(!design.contains('(') && !design.contains(')'), "{design}");
+
+        // Controllable Cloning 모드(voice_prompt = None)는 화자 묘사 없이 감정/속도만 제어한다.
+        let cloning = EmotionProsody::build_voxcpm2_instruct(
+            None,
+            SpeechEmotion::Excited,
+            EmotionMode::Calm,
+            None,
+            1.30,
+            true,
+        );
+        assert!(cloning.contains("quiet whisper"), "{cloning}");
+        assert!(cloning.contains("composed broadcast tone"), "{cloning}");
+        assert!(cloning.contains("fast pace"), "{cloning}");
+        assert!(!cloning.contains("energetic"), "{cloning}");
     }
 
     #[test]

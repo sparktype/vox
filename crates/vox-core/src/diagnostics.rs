@@ -365,11 +365,13 @@ impl<'a> Diagnostics<'a> {
             (
                 "도우미 목소리",
                 format!(
-                    "{} · {}",
+                    "{} · {} (감정 {} · 빠르기 {:.2}×)",
                     configuration.korean_engine.label(),
                     configuration
                         .fixed_companion_voice()
-                        .unwrap_or_else(|| "세션마다 순환".into())
+                        .unwrap_or_else(|| "세션마다 순환".into()),
+                    configuration.emotion_mode.as_str(),
+                    configuration.valid_speech_speed()
                 ),
             ),
             (
@@ -438,14 +440,11 @@ impl<'a> Diagnostics<'a> {
         }
     }
 
-    /// 설정에서 고른 기본 모델 외 엔진(중복 없이).
+    /// 단일 VoxCPM2 모델을 쓰므로 추가 엔진은 없다.
     fn selected_extra_engines(
-        configuration: &VoxConfiguration,
+        _configuration: &VoxConfiguration,
     ) -> Vec<crate::tts_engine::TtsEngine> {
-        let mut engines = vec![configuration.korean_engine, configuration.english_engine];
-        engines.dedup();
-        engines.retain(|engine| *engine != crate::tts_engine::TtsEngine::Supertonic);
-        engines
+        Vec::new()
     }
 
     /// `vox ui` 상태 박스 줄: 데몬, 모델(저장소·준비 여부), 첫 소리 지연.
@@ -499,8 +498,7 @@ impl<'a> Diagnostics<'a> {
         };
         let rows = vec![
             ("Daemon", format!("{process} · {socket}")),
-            ("Korean model", model(configuration.korean_engine)),
-            ("English model", model(configuration.english_engine)),
+            ("Model", model(crate::tts_engine::TtsEngine::VoxCpm2)),
             (
                 "First audio",
                 crate::latency_log::LatencyLog::read_summary(&self.paths.latency_url)
@@ -720,25 +718,30 @@ impl<'a> Diagnostics<'a> {
         findings
     }
 
-    /// 옛 Candle 모델과 제거된 MOSS-TTS-Nano 모델 디렉터리가 남아 있으면 알리기만 한다.
+    /// 제거된 옛 모델 디렉터리가 남아 있으면 알리기만 한다.
     /// 자동으로 지우지 않으며 문제로 세지 않는다(`ok: true`인 안내 항목).
     fn legacy_model_findings(&self) -> Vec<DiagnosticFinding> {
-        ["qwen3-tts-1.7b-customvoice", "moss-tts-nano-mlx"]
-            .iter()
-            .map(|name| self.paths.models_directory.join(name))
-            .filter(|directory| directory.is_dir())
-            .map(|directory| {
-                let gigabytes = directory_size(&directory) as f64 / (1024.0 * 1024.0 * 1024.0);
-                DiagnosticFinding {
-                    code: "runtime.legacy_model".to_string(),
-                    ok: true,
-                    recovery: Some(format!(
-                        "옛 모델이 {} 에 남아 있습니다(약 {gigabytes:.1}GB). 더 이상 쓰지 않으니 직접 지우셔도 됩니다.",
-                        directory.display()
-                    )),
-                }
-            })
-            .collect()
+        [
+            "qwen3-tts-1.7b-customvoice",
+            "moss-tts-nano-mlx",
+            "supertonic-3",
+            "kokoro-82m-bf16",
+        ]
+        .iter()
+        .map(|name| self.paths.models_directory.join(name))
+        .filter(|directory| directory.is_dir())
+        .map(|directory| {
+            let gigabytes = directory_size(&directory) as f64 / (1024.0 * 1024.0 * 1024.0);
+            DiagnosticFinding {
+                code: "runtime.legacy_model".to_string(),
+                ok: true,
+                recovery: Some(format!(
+                    "옛 모델이 {} 에 남아 있습니다(약 {gigabytes:.1}GB). 더 이상 쓰지 않으니 직접 지우셔도 됩니다.",
+                    directory.display()
+                )),
+            }
+        })
+        .collect()
     }
 
     /// MLX 런타임 점검. 핸드셰이크(콜드 로드 약 18초)는 `vox init`만 하고, 여기서는 파일·해시·venv 실행 파일까지만 본다.
@@ -1557,49 +1560,26 @@ mod tests {
         let diagnostics = Diagnostics::with_process_check(&home, |_| false);
         let rows = diagnostics.service_rows();
         let labels: Vec<_> = rows.iter().map(|(label, _)| *label).collect();
-        assert_eq!(
-            labels,
-            ["Daemon", "Korean model", "English model", "First audio"]
-        );
+        assert_eq!(labels, ["Daemon", "Model", "First audio"]);
         assert_eq!(rows[0].1, "Stopped · No socket");
-        assert_eq!(rows[1].1, "Supertonic · Not downloaded · 403.5 MB");
-        assert_eq!(rows[2].1, "Kokoro · Not downloaded · 389.4 MB");
+        assert_eq!(rows[1].1, "VoxCPM2 · Not downloaded · 3.23 GB");
         crate::runtime_init::write_healthy_runtime_for_test(&home);
         assert_eq!(
             diagnostics.service_rows()[1].1,
-            "Supertonic · Ready · 403.5 MB"
+            "VoxCPM2 · Ready · 3.23 GB"
         );
         let (_, rows) =
-            diagnostics.service_state_and_rows(Some(crate::tts_engine::TtsEngine::Kokoro));
-        assert_eq!(rows[2].1, "Kokoro · Downloading · 389.4 MB");
+            diagnostics.service_state_and_rows(Some(crate::tts_engine::TtsEngine::VoxCpm2));
+        assert_eq!(rows[1].1, "VoxCPM2 · Downloading · 3.23 GB");
         fs::remove_dir_all(&home).ok();
     }
 
-    fn save_engines(home: &Path, english: crate::tts_engine::TtsEngine) {
-        VoxConfiguration {
-            english_engine: english,
-            ..Default::default()
-        }
-        .save(&VoxPaths::for_home(home).config_url)
-        .unwrap();
-    }
-
     #[test]
-    fn doctor_asks_for_restart_only_for_a_selected_engine_without_a_model() {
+    fn doctor_reports_no_extra_engine_models_for_single_voxcpm2() {
         let home = temporary_home();
-        let doctor = || Diagnostics::with_checks(&home, |_| false, |_| false).doctor();
-        save_engines(&home, crate::tts_engine::TtsEngine::Supertonic);
-        assert!(!doctor()
-            .iter()
-            .any(|f| f.code.starts_with("runtime.model.")));
-        save_engines(&home, crate::tts_engine::TtsEngine::Kokoro);
-        let findings = doctor();
-        let finding = findings
-            .iter()
-            .find(|f| f.code == "runtime.model.kokoro")
-            .unwrap();
-        assert!(!finding.ok);
-        assert!(finding.recovery.as_ref().unwrap().contains("vox restart"));
+        let findings = Diagnostics::with_checks(&home, |_| false, |_| false).doctor();
+        assert!(!findings.iter().any(|f| f.code.starts_with("runtime.model.")));
+        assert!(findings.iter().any(|f| f.code == "runtime.model" && !f.ok));
         fs::remove_dir_all(&home).ok();
     }
 

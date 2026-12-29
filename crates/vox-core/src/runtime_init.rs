@@ -7,9 +7,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// 모델 저장소 기본값. 한 곳에서만 바꾼다.
-pub const BASE_MODEL_REPO: &str = "Supertone/supertonic-3";
-/// Supertonic 패키지와 같은 고정 리비전.
-pub const BASE_MODEL_REVISION: &str = "724fb5abbf5502583fb520898d45929e62f02c0b";
+pub const BASE_MODEL_REPO: &str = "mlx-community/VoxCPM2-8bit";
+/// VoxCPM2-8bit 고정 리비전.
+pub const BASE_MODEL_REVISION: &str = "d52725898a0675703f7f9ddc5a4d1a3cdbb99032";
 pub const PYTHON_VERSION: &str = "3.12";
 /// 내장 워커·잠금. `vox-tts/runtime`의 파일이 정본이다.
 pub const WORKER_SOURCE: &str = include_str!("../../vox-tts/runtime/worker.py");
@@ -17,7 +17,7 @@ pub const LOCK_SOURCE: &str = include_str!("../../vox-tts/runtime/requirements.l
 pub const WORKER_PROTOCOL: u64 = 2;
 /// 단계별 필요 여유 공간.
 pub const VENV_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-pub const MODEL_BYTES: u64 = 1024 * 1024 * 1024;
+pub const MODEL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub const REQUIRED_FREE_BYTES: u64 = VENV_BYTES + MODEL_BYTES;
 pub const ALREADY_READY_MESSAGE: &str = "이미 준비되어 있습니다.";
 pub const NOT_INITIALIZED_MESSAGE: &str = "먼저 `vox init`을 실행해 주세요.";
@@ -54,7 +54,7 @@ impl RuntimePaths {
             worker: root.join("worker.py"),
             lock: root.join("requirements.lock"),
             manifest: root.join("runtime.json"),
-            model_directory: settings.join("models/supertonic-3"),
+            model_directory: settings.join("models/voxcpm2-8bit"),
             venv,
             root,
         }
@@ -122,7 +122,12 @@ impl RuntimeState {
                     .is_some_and(|m| m.lock_sha256 == current.lock_sha256),
             model_ready: fs::read_to_string(paths.model_directory.join(MODEL_READY_MARKER))
                 .is_ok_and(|marker| marker.trim() == model_marker())
-                && paths.model_directory.join("config.json").is_file(),
+                && paths.model_directory.join("config.json").is_file()
+                && paths
+                    .model_directory
+                    .join("model.safetensors")
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() > 0),
         }
     }
 
@@ -261,7 +266,6 @@ impl Needs {
 }
 
 pub struct RuntimeInit<'a> {
-    home: PathBuf,
     paths: RuntimePaths,
     commands: &'a dyn RuntimeCommands,
 }
@@ -269,7 +273,6 @@ pub struct RuntimeInit<'a> {
 impl<'a> RuntimeInit<'a> {
     pub fn new(home: &Path, commands: &'a dyn RuntimeCommands) -> Self {
         RuntimeInit {
-            home: home.to_path_buf(),
             paths: RuntimePaths::for_home(home),
             commands,
         }
@@ -282,22 +285,7 @@ impl<'a> RuntimeInit<'a> {
         repair: bool,
         progress: &dyn Fn(&str),
     ) -> Result<RuntimeInitOutcome, RuntimeInitError> {
-        use crate::tts_engine::TtsEngine;
-        let outcome = self.run_base(repair, progress)?;
-        let config =
-            crate::VoxConfiguration::load(&crate::VoxPaths::for_home(&self.home).config_url);
-        if config.english_engine == TtsEngine::Kokoro && !TtsEngine::Kokoro.model_ready(&self.home)
-        {
-            download_extra_model(
-                &self.home,
-                TtsEngine::Kokoro,
-                &self.paths,
-                self.commands,
-                progress,
-            )?;
-            return Ok(RuntimeInitOutcome::Prepared);
-        }
-        Ok(outcome)
+        self.run_base(repair, progress)
     }
 
     fn run_base(
@@ -458,10 +446,10 @@ impl<'a> RuntimeInit<'a> {
     }
 }
 
-/// UI에서 고른 모델 하나만 준비한다. 추가 모델도 기본 Supertonic 런타임이 필요하다.
+/// UI에서 VoxCPM2 런타임과 모델을 준비한다.
 pub fn download_ui_model(
     home: &Path,
-    engine: crate::tts_engine::TtsEngine,
+    _engine: crate::tts_engine::TtsEngine,
     commands: &dyn RuntimeCommands,
     progress: &dyn Fn(&str),
 ) -> Result<(), RuntimeInitError> {
@@ -469,81 +457,17 @@ pub fn download_ui_model(
     if !RuntimeState::inspect(&runtime.paths).healthy() {
         runtime.run_base(false, progress)?;
     }
-    if engine == crate::tts_engine::TtsEngine::Supertonic || engine.model_ready(home) {
-        return Ok(());
-    }
-    download_extra_model(home, engine, &runtime.paths, commands, progress)
+    Ok(())
 }
 
-fn download_extra_model(
-    home: &Path,
-    engine: crate::tts_engine::TtsEngine,
-    paths: &RuntimePaths,
-    commands: &dyn RuntimeCommands,
-    progress: &dyn Fn(&str),
-) -> Result<(), RuntimeInitError> {
-    let directory = engine.model_directory(home);
-    let needed = engine.model_bytes();
-    if let Some(free) = commands.free_bytes(&nearest_existing(&directory)) {
-        if free < needed {
-            return Err(RuntimeInitError::DiskSpace { free, needed });
-        }
-    }
-    let failed = RuntimeInitError::ModelDownloadFailed;
-    fs::create_dir_all(&directory).map_err(|e| failed(e.to_string()))?;
-    progress(&format!(
-        "{} 모델을 내려받고 있습니다. 몇 분 걸릴 수 있습니다.",
-        engine.label()
-    ));
-    // A partial download can restore missing files before verification has completed.
-    let marker = directory.join(MODEL_READY_MARKER);
-    if marker.exists() {
-        fs::remove_file(marker).map_err(|e| failed(e.to_string()))?;
-    }
-    let model = engine.model();
-    let text = |path: &Path| path.to_string_lossy().to_string();
-    commands
-        .run(
-            &paths.python,
-            &[
-                "-I".into(),
-                text(&paths.worker),
-                "download".into(),
-                model.repo.into(),
-                text(&directory),
-                "--revision".into(),
-                model.revision.into(),
-            ],
-        )
-        .map_err(failed)?;
-    engine
-        .mark_model_ready(home)
-        .map_err(|e| failed(e.to_string()))
-}
-
-/// `vox restart` 전에 설정에서 쓰는 supertonic 외 엔진 중 모델이 없는 것을 받는다. 엔진마다 결과를 돌려준다.
-/// 런타임(venv)이 없으면 아무것도 하지 않는다(`vox init`이 먼저다). 데몬은 내려받지 않는다.
+/// 단일 VoxCPM2 모델을 쓰므로 재시작 시 추가로 내려받을 엔진은 없다.
 pub fn download_selected_models(
-    home: &Path,
-    configuration: &crate::VoxConfiguration,
-    commands: &dyn RuntimeCommands,
-    progress: &dyn Fn(&str),
+    _home: &Path,
+    _configuration: &crate::VoxConfiguration,
+    _commands: &dyn RuntimeCommands,
+    _progress: &dyn Fn(&str),
 ) -> Vec<(crate::tts_engine::TtsEngine, Result<(), RuntimeInitError>)> {
-    use crate::tts_engine::TtsEngine;
-    let paths = RuntimePaths::for_home(home);
-    if !paths.python.exists() {
-        return Vec::new();
-    }
-    let mut wanted = vec![configuration.korean_engine, configuration.english_engine];
-    wanted.dedup();
-    wanted
-        .into_iter()
-        .filter(|engine| *engine != TtsEngine::Supertonic && !engine.model_ready(home))
-        .map(|engine| {
-            let result = download_extra_model(home, engine, &paths, commands, progress);
-            (engine, result)
-        })
-        .collect()
+    Vec::new()
 }
 
 /// 데몬이 소켓 없이 파킹할 때 남길 (component, code, message).
@@ -596,6 +520,7 @@ pub(crate) fn write_healthy_runtime_for_test(home: &Path) {
     fs::write(&paths.python, "").unwrap();
     fs::create_dir_all(&paths.model_directory).unwrap();
     fs::write(paths.model_directory.join("config.json"), "{}").unwrap();
+    fs::write(paths.model_directory.join("model.safetensors"), [1u8; 4]).unwrap();
     fs::write(
         paths.model_directory.join(MODEL_READY_MARKER),
         model_marker(),
@@ -837,6 +762,7 @@ mod tests {
             if label == "py download" {
                 let dir = Path::new(&arguments[4]);
                 fs::write(dir.join("config.json"), "{}").unwrap();
+                fs::write(dir.join("model.safetensors"), [1u8; 4]).unwrap();
             }
             Ok(())
         }
@@ -880,34 +806,26 @@ mod tests {
         fs::write(&paths.manifest, serde_json::to_string(&manifest).unwrap()).unwrap();
     }
 
-    fn engines(korean: TtsEngine, english: TtsEngine) -> crate::VoxConfiguration {
-        crate::VoxConfiguration {
-            korean_engine: korean,
-            english_engine: english,
-            ..Default::default()
-        }
-    }
-
     #[test]
-    fn fresh_init_downloads_default_english_and_rejects_invalid_snapshot() {
+    fn fresh_init_prepares_voxcpm2_and_is_idempotent() {
         let dir = home();
         let fake = Fake::ok();
-        let result = RuntimeInit::new(dir.path(), &fake).run(false, &|_| {});
-        assert!(
-            matches!(result, Err(RuntimeInitError::ModelDownloadFailed(error)) if error.contains("checksum mismatch"))
+        assert_eq!(
+            RuntimeInit::new(dir.path(), &fake).run(false, &|_| {}),
+            Ok(RuntimeInitOutcome::Prepared)
         );
-        let model = TtsEngine::Kokoro.model();
-        let calls = fake.calls.borrow();
-        let (_, args) = calls.last().unwrap();
-        assert!(args.iter().any(|arg| arg == model.repo));
-        assert!(args.iter().any(|arg| arg == model.revision));
-        assert!(!TtsEngine::Kokoro.model_ready(dir.path()));
+        assert!(TtsEngine::VoxCpm2.model_ready(dir.path()));
+        let second = Fake::ok();
+        assert_eq!(
+            RuntimeInit::new(dir.path(), &second).run(false, &|_| {}),
+            Ok(RuntimeInitOutcome::AlreadyReady)
+        );
+        assert_eq!(second.labels(), ["handshake"]);
     }
 
     #[test]
-    fn upgrade_reuses_downloaded_models_and_updates_the_base_manifest() {
+    fn upgrade_reuses_downloaded_model_and_updates_the_base_manifest() {
         let (dir, paths) = prepared_home();
-        crate::tts_engine::fixture_ready_kokoro(dir.path());
         edit_manifest(&paths, |m| {
             m.model_repo = "legacy".into();
             m.model_revision = "old".into();
@@ -927,26 +845,10 @@ mod tests {
     }
 
     #[test]
-    fn init_respects_explicit_english_engine() {
-        let dir = home();
-        let config = crate::VoxPaths::for_home(dir.path()).config_url;
-        fs::create_dir_all(config.parent().unwrap()).unwrap();
-        fs::write(config, r#"{"englishEngine":"supertonic"}"#).unwrap();
-        let fake = Fake::ok();
-        RuntimeInit::new(dir.path(), &fake)
-            .run(false, &|_| {})
-            .unwrap();
-        assert_eq!(
-            fake.labels().iter().filter(|s| *s == "py download").count(),
-            1
-        );
-    }
-
-    #[test]
-    fn ui_prepares_supertonic_once_and_skips_a_healthy_runtime() {
+    fn ui_prepares_voxcpm2_once_and_skips_a_healthy_runtime() {
         let dir = home();
         let fake = Fake::ok();
-        download_ui_model(dir.path(), TtsEngine::Supertonic, &fake, &|_| {}).unwrap();
+        download_ui_model(dir.path(), TtsEngine::VoxCpm2, &fake, &|_| {}).unwrap();
         assert!(RuntimeState::inspect(&RuntimePaths::for_home(dir.path())).healthy());
         assert_eq!(
             fake.labels()
@@ -956,87 +858,24 @@ mod tests {
             1
         );
         let second = Fake::ok();
-        download_ui_model(dir.path(), TtsEngine::Supertonic, &second, &|_| {}).unwrap();
+        download_ui_model(dir.path(), TtsEngine::VoxCpm2, &second, &|_| {}).unwrap();
         assert!(second.labels().is_empty());
     }
 
     #[test]
-    fn ui_rejects_an_incomplete_extra_model_and_keeps_the_base_ready() {
+    fn restart_downloads_nothing_extra_for_single_voxcpm2_engine() {
         let (dir, _) = prepared_home();
         let fake = Fake::ok();
-        assert!(download_ui_model(dir.path(), TtsEngine::Kokoro, &fake, &|_| {}).is_err());
-        assert_eq!(fake.labels(), ["py download"]);
-        assert!(!TtsEngine::Kokoro.model_ready(dir.path()));
-        assert!(TtsEngine::Supertonic.model_ready(dir.path()));
-    }
-
-    #[test]
-    fn ui_requires_a_working_base_runtime_before_downloading_extra_models() {
-        let dir = home();
-        let fake = Fake::ok().handshake_results(&[false]);
-        let result = download_ui_model(dir.path(), TtsEngine::Kokoro, &fake, &|_| {});
-        assert!(matches!(result, Err(RuntimeInitError::HandshakeFailed(_))));
-        assert!(!TtsEngine::Kokoro.model_ready(dir.path()));
-    }
-
-    #[test]
-    fn restart_downloads_only_selected_engines_without_a_ready_model() {
-        let (dir, _) = prepared_home();
-        let fake = Fake::ok();
-        let results = download_selected_models(
-            dir.path(),
-            &engines(TtsEngine::Supertonic, TtsEngine::Kokoro),
-            &fake,
-            &|_| {},
-        );
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].0, TtsEngine::Kokoro);
-        assert!(results[0].1.is_err()); // Fake only writes a placeholder config.
-        let args = fake.args_of("py download");
-        assert!(args.contains(&TtsEngine::Kokoro.model().repo.to_string()));
-        assert!(args.contains(&TtsEngine::Kokoro.model().revision.to_string()));
-        assert!(TtsEngine::Supertonic.model_ready(dir.path()));
-    }
-
-    #[test]
-    fn restart_downloads_nothing_for_supertonic_or_without_a_runtime() {
-        let (dir, _) = prepared_home();
-        let fake = Fake::ok();
-        let supertonic = engines(TtsEngine::Supertonic, TtsEngine::Supertonic);
-        assert!(download_selected_models(dir.path(), &supertonic, &fake, &|_| {}).is_empty());
-        let bare = home();
-        let kokoro = engines(TtsEngine::Kokoro, TtsEngine::Supertonic);
-        assert!(download_selected_models(bare.path(), &kokoro, &fake, &|_| {}).is_empty());
+        let config = crate::VoxConfiguration::default();
+        assert!(download_selected_models(dir.path(), &config, &fake, &|_| {}).is_empty());
         assert!(fake.labels().is_empty());
-    }
-
-    #[test]
-    fn failed_or_cramped_download_leaves_the_engine_unready() {
-        let (dir, _) = prepared_home();
-        let mut fake = Fake::ok();
-        fake.fail_on = Some("py download");
-        let kokoro = engines(TtsEngine::Kokoro, TtsEngine::Supertonic);
-        let results = download_selected_models(dir.path(), &kokoro, &fake, &|_| {});
-        assert!(matches!(
-            results[0].1,
-            Err(RuntimeInitError::ModelDownloadFailed(_))
-        ));
-        assert!(!TtsEngine::Kokoro.model_ready(dir.path()));
-        let mut cramped = Fake::ok();
-        cramped.free = Some(1);
-        let results = download_selected_models(dir.path(), &kokoro, &cramped, &|_| {});
-        assert!(matches!(
-            results[0].1,
-            Err(RuntimeInitError::DiskSpace { .. })
-        ));
-        assert!(cramped.labels().is_empty());
     }
 
     #[test]
     fn model_revision_is_pinned_to_a_commit_hash() {
         assert_eq!(
             BASE_MODEL_REVISION,
-            "724fb5abbf5502583fb520898d45929e62f02c0b"
+            "d52725898a0675703f7f9ddc5a4d1a3cdbb99032"
         );
     }
 

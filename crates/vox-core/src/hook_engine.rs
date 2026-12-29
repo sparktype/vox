@@ -568,7 +568,7 @@ impl<'a> HookEngine<'a> {
                     })
                     .flatten()
             })
-            .unwrap_or_else(|| "F1".to_string());
+            .unwrap_or_else(|| "announcer".to_string());
         let voice = if self.configuration.english {
             VoiceCatalog::english_companion_voice(&self.configuration.english_voice, &voice)
                 .to_owned()
@@ -771,7 +771,7 @@ mod tests {
         );
         let result = HookEngine::new(None).handle(&event, HostSource::Claude);
         let text = String::from_utf8(result.stdout).unwrap();
-        assert!(text.contains("M1"));
+        assert!(text.contains("announcer_male"));
         assert!(text.contains("subagent"));
         assert!(text.contains("mcp__vox__speak") || text.contains("speak"));
         assert!(!result.submitted);
@@ -789,7 +789,7 @@ mod tests {
         );
         let result = HookEngine::new(None).handle(&event, HostSource::Claude);
         let text = String::from_utf8(result.stdout).unwrap();
-        assert!(text.contains("F3"));
+        assert!(text.contains("calm_female"));
         assert!(text.contains("제인"));
         assert!(!result.submitted);
     }
@@ -832,22 +832,24 @@ mod tests {
             HostSource::Claude,
         );
 
-        assert!(text(first).contains("F1 (연아)"));
-        assert!(text(second).contains("F2 (마리)"));
+        assert!(text(first).contains("announcer (연아)"));
+        assert!(text(second).contains("warm_female (소희)"));
         // 프롬프트마다 들어가는 줄은 목소리를 다시 적지 않는다(서버가 세션 목소리를 쓴다).
         assert!(text(again).contains("session=alpha"));
         let subagent_text = text(subagent);
-        assert!(subagent_text.contains("M1"));
+        assert!(subagent_text.contains("announcer_male"));
         // 세션 음소거를 적용할 수 있게 ID는 넘기되, 역할 목소리는 순환 슬롯을 쓰지 않는다.
         assert!(subagent_text.contains("session=child"));
-        assert_eq!(store.claim("gamma").unwrap(), "F3");
+        assert_eq!(store.claim("gamma").unwrap(), "bright_female");
     }
 
     #[test]
     fn session_start_defaults_to_main_voice_without_agent_type() {
         let event = event(HookEventName::SessionStart, "s", None, None, None);
         let result = HookEngine::new(None).handle(&event, HostSource::Claude);
-        assert!(String::from_utf8(result.stdout).unwrap().contains("F1"));
+        assert!(String::from_utf8(result.stdout)
+            .unwrap()
+            .contains("announcer"));
     }
 
     #[test]
@@ -908,7 +910,7 @@ mod tests {
         let voices = SessionVoiceStore::new(dir.path().join("voices.json"));
         let state = SessionStateStore::new(dir.path().join("state.json"));
         let configuration = VoxConfiguration {
-            companion_voice: Some("F3".to_string()),
+            companion_voice: Some("calm_female".to_string()),
             ..korean_config()
         };
         let engine = HookEngine::new(Some(&voices)).with_state(&state, configuration);
@@ -920,17 +922,17 @@ mod tests {
             );
             assert!(String::from_utf8(result.stdout)
                 .unwrap()
-                .contains("F3 (제인)"));
+                .contains("calm_female (제인)"));
         }
         let notice = engine.handle_at(
             &event_in(HookEventName::PermissionRequest, "gamma", "/w/vox"),
             HostSource::Claude,
             100,
         );
-        assert_eq!(notice.notice.expect("알림").envelope.voice, "F3");
+        assert_eq!(notice.notice.expect("알림").envelope.voice, "calm_female");
         assert_eq!(
             voices.claim("delta").unwrap(),
-            "F1",
+            "announcer",
             "고정 목소리는 순환 슬롯을 쓰지 않는다"
         );
     }
@@ -966,7 +968,7 @@ mod tests {
             HostSource::Claude,
             0,
         );
-        assert_eq!(result.notice.unwrap().envelope.voice, "af_heart");
+        assert_eq!(result.notice.unwrap().envelope.voice, "announcer");
     }
 
     #[test]
@@ -1216,14 +1218,14 @@ mod tests {
             String::from_utf8(result.stdout).unwrap()
         };
 
-        assert!(spoken(VoxConfiguration::default()).contains("M2"));
+        assert!(spoken(VoxConfiguration::default()).contains("warm_male"));
         let configured = VoxConfiguration {
-            category_voices: [("reviewer".to_string(), "F3".to_string())].into(),
+            category_voices: [("reviewer".to_string(), "calm_female".to_string())].into(),
             ..VoxConfiguration::default()
         };
         let text = spoken(configured);
         assert!(
-            text.contains("F3") && text.contains("제인") && !text.contains("M2"),
+            text.contains("calm_female") && text.contains("제인") && !text.contains("warm_male"),
             "{text}"
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -1993,8 +1995,8 @@ mod tests {
             4,
         );
 
-        // 위 이벤트들 모두 순환 슬롯을 소비하지 않았으므로 첫 할당은 여전히 F1이다.
-        assert_eq!(voices.claim("first-real").unwrap(), "F1");
+        // 위 이벤트들 모두 순환 슬롯을 소비하지 않았으므로 첫 할당은 여전히 announcer이다.
+        assert_eq!(voices.claim("first-real").unwrap(), "announcer");
     }
 
     #[test]

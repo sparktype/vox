@@ -3,6 +3,22 @@
 이 프로젝트의 주요 변경 사항을 버전별로 기록합니다.
 형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/)를 따릅니다.
 
+## [0.16.0] - 2026-12-29
+
+### 추가
+- 한국어·영어·한영 혼용 단일 음성 엔진으로 **VoxCPM2 (`mlx-community/VoxCPM2-8bit`, 48kHz)**를 도입했습니다. AudioVAE V2 인과 디코더 슬라이딩 윈도우 기반 패치 단위 실시간 스트리밍을 지원합니다.
+- 내장 8종 보이스 프리셋(`announcer`, `warm_female`, `bright_female`, `calm_female`, `announcer_male`, `warm_male`, `crisp_male`, `deep_male`)과 `~/.vox/voices/` 커스텀 참조 음성(`custom:<파일명>`, `.wav`/`.flac`/`.mp3`/`.m4a`)·`referenceAudio` 기반 Controllable Cloning을 지원합니다. 참조 음성이 없는 다문장 발화에서는 첫 문장 잠재 패치를 후속 문장에 자동 앵커링해 톤 일관성을 유지합니다.
+- 10종 감정(`emotion`) + 3종 감정 모드(`dynamic` / `expressive` / `calm`) + 5단계 말하기 속도 힌트 + 야간 속삭임(`nightWhisper`) + 자연어 `tone`을 VoxCPM2 `(instruct)text` 제어 프롬프트로 직접 전달합니다.
+- 구어체 낭독 전처리(`normalize_for_tts`)를 추가해 마크다운 기호(`#`, `**`, `` ` ``, 링크, 표, 코드 블록), 괄호·한자 병기(`표준(標準)`), 화살표, ISO 날짜, 버전, 단위(`10GB`, `48kHz`, `100ms`, `2.5s`, `95%`)를 자연스럽게 변환하고, 한국어 기본 발음 사전에 주요 기술 약어(`API`, `SQL`, `CLI`, `URL`, `HTTP/HTTPS`, `JSON` 등)를 확장했습니다.
+- 120자 단위 문장 청킹과 문장 간 0.25~0.65초(기본 0.35초) 무음 파이프라인을 적용했습니다.
+- `vox ui`의 **Voice** 탭에서 VoxCPM2 모델 다운로드, 프리셋·커스텀 참조 음성 선택, 감정 스타일(`Dynamic`/`Expressive`/`Calm`), 기본 속도(`speechSpeed`), 확산 품질(`Fast`/`Balanced`/`High`), General 탭의 `Night whisper`를 바로 설정하고 `p`로 미리 들을 수 있습니다.
+
+### 제거
+- 기존 `Supertonic 3`(`supertonic`, `onnxruntime`)과 `Kokoro`(`phonemizer-fork`, `espeakng-loader`) 모델 및 의존성을 제거하고 `mlx-audio==0.6.13` 단일 의존성으로 단순화했습니다. 기존 설정의 엔진·화자 이름(`F1`–`M5`, `sohee`–`uncle_fu`, `af_heart`)은 VoxCPM2 프리셋으로 자동 호환됩니다. 디스크에 남아 있는 옛 모델 폴더(`supertonic-3`, `kokoro-82m-bf16`)는 `vox doctor`에서 안내만 하며 자동 삭제하지 않습니다.
+
+### 업그레이드
+- `brew upgrade sparktype/tap/vox` 후 `vox init --repair`로 `mlx-audio==0.6.13` 런타임과 VoxCPM2-8bit 모델(약 3.23 GB)을 준비하고, `vox install`로 훅과 스킬을 갱신하세요.
+
 ## [0.15.0] - 2026-12-22
 
 ### 변경

@@ -10,7 +10,7 @@ Your agent writes the update. vox turns it into speech locally, with no separate
 
 ## Quick start
 
-You'll need an Apple Silicon Mac running macOS 14 or later, about 5 GB of free space for the first setup, and at least one supported agent. The first download needs an internet connection and can take several minutes. If you used debrief, [migrate first](#migrate-from-debrief).
+You'll need an Apple Silicon Mac running macOS 14 or later, about 6 GB of free space for the first setup, and at least one supported agent. The first download needs an internet connection and can take several minutes. If you used debrief, [migrate first](#migrate-from-debrief).
 
 ### 1. Install vox
 
@@ -22,7 +22,7 @@ vox init
 vox install
 ```
 
-`vox init` prepares the speech engine and downloads Supertonic and Kokoro. `vox install` connects your agents and starts the background service, called the **daemon**. macOS starts it again when you log in.
+`vox init` prepares the speech engine and downloads **VoxCPM2** (48 kHz streaming, Korean & English). `vox install` connects your agents and starts the background service, called the **daemon**. macOS starts it again when you log in.
 
 By default, `vox install` connects Codex, Claude Code, and Grok. To limit setup to specific agents, replace the last command with one of the commands below. Combine flags to select more than one agent. Gemini CLI is optional.
 
@@ -86,10 +86,10 @@ Run `vox ui` whenever you want to change a setting. Changes save immediately to 
 | Tab | What you can do |
 | --- | --- |
 | `1` **Daemon** | Start or stop the service, restart it to load models, or reinstall agent connections. The first action changes with the service state. |
-| `2` **General** | Set the spoken language, mute audio, choose a mode, or quiet speech during calls. |
+| `2` **General** | Set the spoken language, mute audio, choose a mode, toggle night whisper, or quiet speech during calls. |
 | `3` **Briefing** | Choose what the agent explains and when you hear updates. |
-| `4` **Korean** | Check Supertonic and choose a speaker (default `F1`). |
-| `5` **English** | Select the English model and speaker, adjust speed, or practice listening. |
+| `4` **Voice** | Download VoxCPM2, choose a preset or custom cloned voice, and tune emotion style, speed, and quality. |
+| `5` **English** | Select the English voice, adjust speed, or practice listening. |
 
 Use `Tab` and `Shift+Tab` to switch tabs, `↑` and `↓` to move, and `←` and `→` to change a value. Press `Enter` to select an action. On narrow screens, the selected item's description moves to the bottom of the settings box.
 
@@ -97,18 +97,17 @@ The status panel refreshes every two seconds. **● On** means the daemon is res
 
 ## Choose a voice and download a model
 
-English listening is on by default. Korean uses Supertonic. English defaults to Kokoro with the American English voice `af_heart` at 0.90× speed. You can also select Supertonic for English. The English model reads English originals in English listening mode. The Korean model reads Korean translations and other speech.
+Both Korean and English (including mixed Korean/English technical terms) use **VoxCPM2 (`mlx-community/VoxCPM2-8bit`)** with native **48 kHz streaming** audio.
 
 | Model | Download size | What to expect |
 | --- | ---: | --- |
-| **Kokoro** | 389.4 MB | English default. Uses the local MLX BF16 model and the `af_heart` voice. |
-| **Supertonic** | 403.5 MB | Ten voices, `F1`–`F5` and `M1`–`M5`. Generates a full sentence before playback. |
+| **VoxCPM2** | 3.23 GB | Single 48 kHz streaming model for Korean, English, and mixed speech. Includes 8 built-in voice presets, 10 emotions + 3 emotion modes (`Dynamic`, `Expressive`, `Calm`), and Controllable Cloning from your own reference clips. |
 
-1. Open **English** and use `←` or `→` on the model row.
-2. Select **Download model**, press `Enter`, then `y` to confirm. **Ready** means the files are already installed. If the base runtime is missing, vox prepares Supertonic first.
-3. Watch the size, estimated progress, and elapsed time at the bottom. You can browse other tabs while the download runs. The estimate uses local file sizes, including partial files.
-4. After a new download, press `r` and confirm the restart. This loads the model, ends current playback, and clears replay history. A restart also downloads any other selected model that is missing.
-5. Press `p` in either language tab to preview that language without changing the listening mode. If synthesis fails, vox reports the failure without switching models.
+1. Open **Voice** (`4`) and select **Download model**, press `Enter`, then `y` to confirm. **Ready** means the files are already installed.
+2. Watch the size, estimated progress, and elapsed time at the bottom. You can browse other tabs while the download runs.
+3. After downloading, press `r` and confirm the restart so the daemon loads the model.
+4. Choose a built-in speaker (`Announcer`, `Warm Female`, `Bright Female`, `Calm Female`, `Male Announcer`, `Warm Male`, `Crisp Male`, `Deep Male`) or drop a ~30-second clean clip into `~/.vox/voices/` (`.wav`, `.flac`, `.mp3`, `.m4a`) to select `Custom: <name>` for Controllable Cloning.
+5. Adjust **Emotion style** (`Dynamic`, `Expressive`, or `Calm`), **Speech speed**, and **Diffusion quality** (`Fast (6)`, `Balanced (10)`, `High (15)`), then press `p` to preview live.
 
 **For listening practice**, set **General → Language** to **English**. In **English**, try **Speed** at `0.90`, **Level** at `B1`, and **Repeat** on. Increase **Sentence pause** to leave time to speak along. **Korean translation** plays the translation after the English text when the agent supplies one.
 
@@ -161,7 +160,7 @@ Run `vox doctor` first. Match the reported issue to the steps below.
 | **Check** or `socket.unreachable` | Run `vox init` if the runtime is missing. Otherwise run `vox restart`. |
 | `runtime/uv_missing` or `runtime/disk_space` | Install `uv` with `brew install uv` or free enough disk space, then run `vox init`. |
 | `runtime/model_download_failed` | Check access to Hugging Face. Retry **Download model** or run `vox init` to prepare both defaults. If you use a mirror, set `HF_ENDPOINT`. |
-| `runtime/handshake_failed` | The speech worker failed its startup check. Verify that you're running the current build and retry `vox init`. If it still fails, inspect the worker log before trying `vox init --repair`, which can rebuild the environment and download Supertonic again. |
+| `runtime/handshake_failed` | The speech worker failed its startup check. Verify that you're running the current build and retry `vox init`. If it still fails, inspect the worker log before trying `vox init --repair`, which can rebuild the environment and download VoxCPM2 again. |
 | The preview works but your agent is silent | Check **Mute**, **Companion voice**, and `vox session list`. Reopen the agent, review its hooks, and rerun the install command for that agent if needed. |
 | `install.binary_stale` | For a source build, run `./target/release/vox install` with the original host flags to refresh the installed copy. |
 

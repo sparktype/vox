@@ -100,7 +100,7 @@ impl McpSpeakTool {
             .to_string();
         // 도우미 레인은 세션 목소리를 쓰므로 voice·speed·volume을 생략하면 기본값으로 채운다(호출마다 출력 토큰을 줄인다).
         let voice = match object.get("voice") {
-            None | Some(Value::Null) => "F1".to_string(),
+            None | Some(Value::Null) => "announcer".to_string(),
             Some(value) => value
                 .as_str()
                 .ok_or_else(|| CommandError::Usage("speak requires string voice".to_string()))?
@@ -259,7 +259,7 @@ impl McpSpeakTool {
     fn resolved_voice(arguments: &McpSpeakArguments, companion_voice: Option<&str>) -> String {
         if matches!(arguments.lane, SpeechLane::Companion) {
             if let Some(voice) = companion_voice {
-                if VoiceCatalog::allowed_voice_ids().contains(voice) {
+                if VoiceCatalog::is_allowed_voice(voice) {
                     return voice.to_string();
                 }
             }
@@ -440,7 +440,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             (args.voice.as_str(), args.speed, args.volume),
-            ("F1", 0.93, 0.85)
+            ("announcer", 0.93, 0.85)
         );
         assert!(McpSpeakTool::parse_arguments(&obj(&[
             ("text", Value::String("hi".to_string())),
@@ -790,7 +790,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(args.text, "hi");
-        assert_eq!(args.voice, "F1");
+        assert_eq!(args.voice, "announcer");
         assert_eq!(args.speed, 0.93);
         assert_eq!(args.volume, 0.85);
         assert_eq!(args.priority, SpeechPriority::Main);

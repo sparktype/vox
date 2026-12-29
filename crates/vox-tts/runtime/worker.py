@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# 로컬 TTS 추론 워커: Kokoro(mlx-audio), Supertonic(ONNX) (줄 단위 JSON 프로토콜 v2).
+# 로컬 TTS 추론 워커: VoxCPM2 (mlx-audio, 48kHz 네이티브 스트리밍, 줄 단위 JSON 프로토콜 v2).
 import base64
 import collections
 import json
@@ -10,11 +10,14 @@ import struct
 import sys
 import threading
 
-KOKORO_RATE = 24000
-SUPERTONIC_RATE = 44100
+VOXCPM2_RATE = 48000
 PROTOCOL = 2
-# Rust detect_language 값 → Supertonic 언어 코드.
-LANG_CODES = {"korean": "ko", "english": "en", "japanese": "ja", "chinese": "zh"}
+STREAM_PREFIX_PATCHES = 4
+STREAM_CHUNK_PATCHES = 4
+MIN_ANCHOR_PATCHES = 6
+MAX_ANCHOR_PATCHES = 36
+MAX_REF_CACHE = 8
+MAX_ANCHOR_CACHE = 4
 
 # stdout은 프로토콜 전용으로 복제해 두고, 라이브러리 출력(파이썬·C 모두)은 stderr로 돌린다.
 _OUT = os.fdopen(os.dup(1), "w", buffering=1, encoding="utf-8")
@@ -36,85 +39,247 @@ def encode(samples):
     return base64.b64encode(samples).decode("ascii")
 
 
-def fake_chunks(req):
-    """결정적 사인파. 청크당 0.5초, 총 길이는 글자 수 * 0.1초(최소 한 청크). (pcm, 샘플레이트)를 낸다."""
+def fake_chunks(req, is_cancelled):
+    """결정적 사인파. 48kHz, 청크당 0.5초, 총 길이는 글자 수 * 0.1초(최소 한 청크)."""
     # numpy 없이 표준 라이브러리만 쓴다(테스트가 시스템 파이썬으로도 돌 수 있게).
-    rate = KOKORO_RATE if req.get("engine") == "kokoro" else SUPERTONIC_RATE
+    rate = VOXCPM2_RATE
     total = max(rate // 2, int(len(req.get("text", "")) * 0.1 * rate))
     step = rate // 2
     for start in range(0, total, step):
-        yield [0.2 * math.sin(2 * math.pi * 440.0 * i / rate)
-               for i in range(start, min(start + step, total))], rate
+        if is_cancelled():
+            break
+        yield [
+            0.2 * math.sin(2 * math.pi * 440.0 * i / rate)
+            for i in range(start, min(start + step, total))
+        ], rate
 
 
-def make_kokoro(model_dir):
-    import textwrap
+def _clear_mlx_cache(mx):
+    if hasattr(mx, "clear_cache"):
+        mx.clear_cache()
 
-    import espeakng_loader
+
+def make_voxcpm2(model_dir):
     import mlx.core as mx
+    import mlx.nn as nn
     import numpy as np
     from mlx_audio.tts.utils import load_model
-    from phonemizer.backend import EspeakBackend
-    from phonemizer.backend.espeak.wrapper import EspeakWrapper
 
-    # 영어 발음 사전과 화자 파일 모두 로컬에서 읽는다.
-    EspeakWrapper.set_library(espeakng_loader.get_library_path())
-    EspeakWrapper.set_data_path(espeakng_loader.get_data_path())
-    english = EspeakBackend(
-        "en-us", preserve_punctuation=True, with_stress=True, language_switch="remove-flags"
-    )
-    model = load_model(model_dir, model_type="kokoro")
-    voice = mx.load(os.path.join(model_dir, "voices", "af_heart.safetensors"))
-    styles = next(iter(voice.values()))
+    model = load_model(model_dir)
+    if hasattr(model, "compile_model"):
+        try:
+            model.compile_model()
+        except Exception as e:  # noqa: BLE001
+            print(f"compile_model을 건너뜁니다: {e!r}", file=sys.stderr)
 
-    def chunks(req):
-        phones = english.phonemize([req["text"]], strip=True)[0]
-        # eSpeak의 미국 영어 이중모음과 파찰음을 Kokoro 토큰으로 바꾼다.
-        for ipa, token in (("eɪ", "A"), ("aɪ", "I"), ("oʊ", "O"), ("aʊ", "W"),
-                           ("ɔɪ", "Y"), ("tʃ", "ʧ"), ("dʒ", "ʤ"), ("ɐ", "ə"),
-                           ("ɚ", "əɹ"), ("ɾ", "T"), ("ː", "")):
-            phones = phones.replace(ipa, token)
-        phones = "".join(p for p in phones if p in model.vocab)
-        # 앞뒤 특수 토큰을 제외한 음소 길이로 화자 스타일을 선택한다.
-        for part in textwrap.wrap(phones, width=min(model.context_length - 2, len(styles))):
-            audio = model(part, styles[len(part) - 1], speed=req.get("speed") or 1.0)
-            yield np.asarray(audio.astype(mx.float32), dtype="<f4").tobytes(), model.sample_rate
+    sample_rate = int(getattr(model, "sample_rate", VOXCPM2_RATE))
+    ref_cache = collections.OrderedDict()
+    anchor_cache = collections.OrderedDict()
 
-    return chunks
+    def load_ref_feat(ref_path):
+        if not ref_path or not os.path.isfile(ref_path):
+            return None
+        st = os.stat(ref_path)
+        key = (ref_path, st.st_mtime_ns, st.st_size)
+        if key in ref_cache:
+            ref_cache.move_to_end(key)
+            return ref_cache[key]
+        feat = model._encode_wav(ref_path, padding_mode="right")
+        mx.eval(feat)
+        ref_cache[key] = feat
+        while len(ref_cache) > MAX_REF_CACHE:
+            ref_cache.popitem(last=False)
+        return feat
 
+    def store_anchor(anchor_id, patches):
+        if not anchor_id or len(patches) < MIN_ANCHOR_PATCHES:
+            return
+        trimmed = patches[:MAX_ANCHOR_PATCHES]
+        feat = mx.concatenate(trimmed, axis=1).squeeze(0)
+        mx.eval(feat)
+        anchor_cache[anchor_id] = feat
+        anchor_cache.move_to_end(anchor_id)
+        while len(anchor_cache) > MAX_ANCHOR_CACHE:
+            anchor_cache.popitem(last=False)
 
-def make_supertonic(model_dir):
-    from supertonic import TTS
-    import numpy as np
+    def chunks(req, is_cancelled):
+        text = req["text"]
+        instruct = (req.get("instruct") or "").strip()
+        if instruct:
+            # 괄호가 중첩되면 VoxCPM2 제어 프롬프트 구분이 깨지므로 제거한다.
+            instruct = instruct.replace("(", " ").replace(")", " ").strip()
+        ref_audio = req.get("ref_audio")
+        anchor_id = req.get("anchor_id")
+        cfg_value = float(req.get("cfg_value") or 2.0)
+        cfg_value = max(1.0, min(3.5, cfg_value))
+        inference_timesteps = int(req.get("inference_timesteps") or 10)
+        inference_timesteps = max(4, min(20, inference_timesteps))
 
-    tts = TTS(model="supertonic-3", model_dir=model_dir, auto_download=False)
-    styles = {}
+        explicit_ref = load_ref_feat(ref_audio) if ref_audio else None
+        if explicit_ref is not None:
+            ref_feat = explicit_ref
+            capture_anchor = False
+        elif anchor_id and anchor_id in anchor_cache:
+            anchor_cache.move_to_end(anchor_id)
+            ref_feat = anchor_cache[anchor_id]
+            capture_anchor = False
+        else:
+            ref_feat = None
+            capture_anchor = bool(anchor_id)
 
-    def chunks(req):
-        voice = req.get("voice") or "F1"
-        if voice not in styles:
-            styles[voice] = tts.get_voice_style(voice)
-        wav, _ = tts.synthesize(
-            req["text"],
-            voice_style=styles[voice],
-            speed=req.get("speed") or 1.0,
-            lang=LANG_CODES.get(req.get("lang"), "ko"),
+        # 제어 지시는 텍스트 앞 (지시문) 형식으로 붙인다.
+        prompt_text = f"({instruct}){text}" if instruct else text
+        text_ids = model._tokenize(prompt_text)
+        text_token = mx.array(text_ids + [model.audio_start_token], dtype=mx.int32)
+        text_length = text_token.shape[0]
+
+        scale_emb = (
+            model.args.lm_config.scale_emb if model.args.lm_config.use_mup else 1.0
         )
-        # Supertonic은 문장 전체를 한 번에 돌려준다.
-        yield np.asarray(wav, dtype="<f4").reshape(-1).tobytes(), tts.sample_rate
+        latent_dim = model.audio_vae.latent_dim
+        patch_size = model.patch_size
+        decode_patch_len = patch_size * model.audio_vae.decode_chunk_size
+        max_tokens = min(max(len(text) * 6, 120), 400)
+        min_tokens = 2
+        warmup_patches = 1 if (instruct and ref_feat is None) else 0
 
-    return chunks, tts.sample_rate
+        try:
+            if ref_feat is not None:
+                ref_tokens, ref_feats, ref_t_mask, ref_a_mask = model._make_ref_prefix(
+                    ref_feat
+                )
+                text_pad_feat = mx.zeros((text_length, patch_size, latent_dim))
+                text_token = mx.concatenate([ref_tokens, text_token])
+                audio_feat = mx.concatenate([ref_feats, text_pad_feat], axis=0)
+                text_mask = mx.concatenate(
+                    [ref_t_mask, mx.ones(text_length, dtype=mx.float32)]
+                )
+                audio_mask = mx.concatenate(
+                    [ref_a_mask, mx.zeros(text_length, dtype=mx.float32)]
+                )
+            else:
+                audio_feat = mx.zeros((text_length, patch_size, latent_dim))
+                text_mask = mx.ones(text_length, dtype=mx.float32)
+                audio_mask = mx.zeros(text_length, dtype=mx.float32)
 
+            text_token = text_token[None, :]
+            audio_feat = audio_feat[None, :, :, :]
 
-class ModelMissing(Exception):
-    pass
+            text_embed = model.base_lm.embed_tokens(text_token) * scale_emb
+            dtype = text_embed.dtype
+            text_mask = text_mask[None, :].astype(dtype)
+            audio_mask = audio_mask[None, :].astype(dtype)
+
+            feat_embed = model.enc_to_lm_proj(
+                model.feat_encoder(audio_feat.astype(dtype))
+            )
+            combined_embed = (
+                text_mask[:, :, None] * text_embed
+                + audio_mask[:, :, None] * feat_embed
+            )
+            prefix_feat_cond = audio_feat[:, -1, :, :]
+
+            enc_outputs, lm_cache = model.base_lm(combined_embed)
+            enc_outputs = (
+                model.fsq_layer(enc_outputs) * audio_mask[:, :, None]
+                + enc_outputs * text_mask[:, :, None]
+            )
+            lm_hidden = enc_outputs[:, -1, :]
+
+            residual_input = model.fusion_concat_proj(
+                mx.concatenate(
+                    [enc_outputs, audio_mask[:, :, None] * feat_embed], axis=-1
+                )
+            )
+            residual_outputs, res_cache = model.residual_lm(residual_input)
+            residual_hidden = residual_outputs[:, -1, :]
+
+            generated_patches = []
+            emitted_patches = 0
+
+            def decode_window(up_to):
+                nonlocal emitted_patches
+                if up_to <= emitted_patches:
+                    return None
+                ctx_start = max(0, emitted_patches - STREAM_PREFIX_PATCHES)
+                ctx_count = emitted_patches - ctx_start
+                window = mx.concatenate(generated_patches[ctx_start:up_to], axis=1)
+                window_flat = window.reshape(1, -1, model.feat_dim)
+                wav = model.audio_vae.decode(window_flat).flatten()
+                if ctx_count > 0:
+                    trim = ctx_count * decode_patch_len
+                    wav = wav[trim:]
+                mx.eval(wav)
+                emitted_patches = up_to
+                pcm = np.asarray(wav.astype(mx.float32), dtype="<f4")
+                if pcm.size == 0:
+                    return None
+                return pcm.tobytes()
+
+            for step in range(max_tokens + warmup_patches):
+                if is_cancelled():
+                    return
+
+                dit_h1 = model.lm_to_dit_proj(lm_hidden)
+                dit_h2 = model.res_to_dit_proj(residual_hidden)
+                dit_h = mx.concatenate([dit_h1, dit_h2], axis=-1)
+                cond_in = prefix_feat_cond.transpose(0, 2, 1)
+
+                pred_feat = model.feat_decoder.sample(
+                    mu=dit_h,
+                    n_timesteps=inference_timesteps,
+                    patch_size=patch_size,
+                    cond=cond_in,
+                    cfg_value=cfg_value,
+                )
+                pred_feat = pred_feat.transpose(0, 2, 1)
+
+                if step >= warmup_patches:
+                    generated_patches.append(pred_feat[:, None, :, :])
+                    if len(generated_patches) - emitted_patches >= STREAM_CHUNK_PATCHES:
+                        pcm = decode_window(len(generated_patches))
+                        if pcm is not None:
+                            yield pcm, sample_rate
+
+                curr_embed = model.enc_to_lm_proj(
+                    model.feat_encoder(pred_feat[:, None, :, :].astype(dtype))
+                )
+                stop_logits = model.stop_head(nn.silu(model.stop_proj(lm_hidden)))
+                stop_flag = mx.argmax(stop_logits, axis=-1).item()
+                if step - warmup_patches > min_tokens and stop_flag == 1:
+                    break
+
+                new_lm_out, lm_cache = model.base_lm(
+                    inputs_embeds=curr_embed, cache=lm_cache
+                )
+                lm_hidden = model.fsq_layer(new_lm_out[:, -1, :])
+
+                curr_residual_input = model.fusion_concat_proj(
+                    mx.concatenate([lm_hidden[:, None, :], curr_embed], axis=-1)
+                )
+                new_res_out, res_cache = model.residual_lm(
+                    inputs_embeds=curr_residual_input, cache=res_cache
+                )
+                residual_hidden = new_res_out[:, -1, :]
+                prefix_feat_cond = pred_feat
+
+            if not is_cancelled() and len(generated_patches) > emitted_patches:
+                pcm = decode_window(len(generated_patches))
+                if pcm is not None:
+                    yield pcm, sample_rate
+
+            if capture_anchor and not is_cancelled():
+                store_anchor(anchor_id, generated_patches)
+        finally:
+            _clear_mlx_cache(mx)
+
+    return chunks, sample_rate
 
 
 def serve(model_dir):
     requests = queue.Queue()
     cancelled = collections.OrderedDict()  # 취소된 요청 id(순서 있는 집합).
     lock = threading.Lock()
-
     finished = collections.deque(maxlen=256)  # 방금 끝난 id: 뒤늦게 온 cancel을 버린다.
 
     def handle(raw):
@@ -126,7 +291,7 @@ def serve(model_dir):
             return True
         if op not in ("synthesize", "cancel"):
             raise ValueError(f"알 수 없는 op: {op!r}")
-        if isinstance(rid, bool) or not isinstance(rid, (int, str)):  # bool은 int의 하위 타입이라 따로 거른다.
+        if isinstance(rid, bool) or not isinstance(rid, (int, str)):
             raise ValueError("id가 정수나 문자열이 아닙니다")
         if op == "synthesize":
             if not isinstance(msg.get("text"), str):
@@ -134,9 +299,9 @@ def serve(model_dir):
             requests.put(msg)
         else:
             with lock:
-                if rid not in finished:  # 시작 전에 온 cancel은 기억한다.
+                if rid not in finished:
                     cancelled[rid] = None
-                    while len(cancelled) > 256:  # shortcut: 끝내 안 오는 요청의 cancel만 남으므로 상한으로 자른다.
+                    while len(cancelled) > 256:
                         cancelled.popitem(last=False)
         return False
 
@@ -149,62 +314,58 @@ def serve(model_dir):
                 except Exception as e:  # noqa: BLE001  한 줄만 건너뛴다.
                     print(f"입력 한 줄을 건너뜁니다: {e!r}", file=sys.stderr)
         finally:
-            # EOF 또는 shutdown: 생성 중이어도 즉시 끝낸다.
             os._exit(0)
 
-    # 읽기 스레드를 로드 전에 띄워 로드 중에도 EOF·shutdown이면 바로 끝낸다. 먼저 온 요청은 큐에 쌓인다.
     threading.Thread(target=reader, daemon=True).start()
 
     try:
         if os.environ.get("VOX_WORKER_FAKE") == "1":
             import time
 
-            time.sleep(float(os.environ.get("VOX_WORKER_FAKE_LOAD_SECONDS", "0")))  # 테스트용 로드 지연
-            chunks, rate, model = fake_chunks, SUPERTONIC_RATE, "fake"
+            time.sleep(float(os.environ.get("VOX_WORKER_FAKE_LOAD_SECONDS", "0")))
+            chunks, rate, model = fake_chunks, VOXCPM2_RATE, "fake"
         else:
-            chunks, rate = make_supertonic(model_dir)
+            chunks, rate = make_voxcpm2(model_dir)
             model = os.path.basename(os.path.normpath(model_dir))
     except Exception as e:  # noqa: BLE001
         print(f"모델을 불러오지 못했습니다: {e!r}", file=sys.stderr)
-        emit({"event": "error", "id": None, "code": "model_load_failed",
-              "message": "모델을 불러오지 못했습니다."})
+        emit(
+            {
+                "event": "error",
+                "id": None,
+                "code": "model_load_failed",
+                "message": "모델을 불러오지 못했습니다.",
+            }
+        )
         return 1
 
     emit({"event": "ready", "protocol": PROTOCOL, "sample_rate": rate, "model": model})
-
-    kokoro = None
-
-    def chunks_for(req):
-        nonlocal kokoro
-        engine = req.get("engine") or "supertonic"
-        if engine == "supertonic":
-            return chunks
-        if engine != "kokoro":
-            raise ModelMissing(engine)
-        if chunks is fake_chunks:
-            return chunks
-        if kokoro is None:
-            directory = req.get("model_dir")
-            if not directory or not os.path.isdir(directory):
-                raise ModelMissing(engine)
-            kokoro = make_kokoro(directory)
-        return kokoro
 
     while True:
         req = requests.get()
         rid = req.get("id")
         was_cancelled = False
-        try:
+
+        def is_cancelled():
             with lock:
-                was_cancelled = rid in cancelled
-            generated = () if was_cancelled else chunks_for(req)(req)
+                return rid in cancelled
+
+        try:
+            was_cancelled = is_cancelled()
+            generated = () if was_cancelled else chunks(req, is_cancelled)
             for seq, (pcm, pcm_rate) in enumerate(generated):
-                with lock:
-                    if rid in cancelled:
-                        was_cancelled = True
-                        break
-                emit({"event": "chunk", "id": rid, "seq": seq, "pcm": encode(pcm),
-                      "sample_rate": pcm_rate})
+                if is_cancelled():
+                    was_cancelled = True
+                    break
+                emit(
+                    {
+                        "event": "chunk",
+                        "id": rid,
+                        "seq": seq,
+                        "pcm": encode(pcm),
+                        "sample_rate": pcm_rate,
+                    }
+                )
                 if chunks is fake_chunks:
                     import time
 
@@ -219,20 +380,28 @@ def serve(model_dir):
             with lock:
                 cancelled.pop(rid, None)
                 finished.append(rid)
-            missing = isinstance(e, ModelMissing)
-            emit({"event": "error", "id": rid,
-                  "code": "model_missing" if missing else "synthesis_failed",
-                  "message": "모델이 준비되지 않았습니다." if missing else "음성을 합성하지 못했습니다."})
+            emit(
+                {
+                    "event": "error",
+                    "id": rid,
+                    "code": "synthesis_failed",
+                    "message": "음성을 합성하지 못했습니다.",
+                }
+            )
 
 
 def download(repo, dest, revision, force=False):
     try:
         from huggingface_hub import snapshot_download
 
-        snapshot_download(repo, local_dir=dest, revision=revision, force_download=force)
+        snapshot_download(
+            repo, local_dir=dest, revision=revision, force_download=force
+        )
     except Exception as e:  # noqa: BLE001
-        print(f"모델을 내려받지 못했습니다. 네트워크를 확인한 뒤 다시 시도해 주세요. ({e!r})",
-              file=sys.stderr)
+        print(
+            f"모델을 내려받지 못했습니다. 네트워크를 확인한 뒤 다시 시도해 주세요. ({e!r})",
+            file=sys.stderr,
+        )
         return 1
     return 0
 
@@ -242,15 +411,22 @@ def main(argv):
         return serve(argv[2])
     if len(argv) in (6, 7) and argv[1] == "download" and argv[4] == "--revision":
         if len(argv) == 7 and argv[6] != "--force":
-            print("사용법: worker.py download <repo> <dir> --revision <sha> [--force]", file=sys.stderr)
+            print(
+                "사용법: worker.py download <repo> <dir> --revision <sha> [--force]",
+                file=sys.stderr,
+            )
             return 2
         return download(argv[2], argv[3], argv[5], force=len(argv) == 7)
     if len(argv) >= 2 and argv[1] == "download":
-        print("사용법: worker.py download <repo> <dir> --revision <sha> [--force] (--revision은 필수입니다)",
-              file=sys.stderr)
+        print(
+            "사용법: worker.py download <repo> <dir> --revision <sha> [--force] (--revision은 필수입니다)",
+            file=sys.stderr,
+        )
         return 2
-    print("사용법: worker.py serve <model_dir> | download <repo> <dir> --revision <sha> [--force]",
-          file=sys.stderr)
+    print(
+        "사용법: worker.py serve <model_dir> | download <repo> <dir> --revision <sha> [--force]",
+        file=sys.stderr,
+    )
     return 2
 
 

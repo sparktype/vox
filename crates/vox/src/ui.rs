@@ -10,10 +10,12 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
-use vox_core::configuration::BriefingSetting;
+use vox_core::configuration::{BriefingSetting, EmotionMode};
 use vox_core::diagnostics::ServiceState;
 use vox_core::runtime_init::{download_ui_model, RuntimeInitError, RuntimePaths, RuntimeState};
-use vox_core::tts_engine::{format_bytes, TtsEngine};
+use vox_core::tts_engine::{
+    discover_custom_voices, format_bytes, TtsEngine, CUSTOM_VOICE_PREFIX, VOXCPM2_PRESETS,
+};
 use vox_core::{
     ConfigurationCommandError, ConfigurationCommands, VoxConfiguration, VoxMode, VoxPaths,
     VoxVersion,
@@ -31,21 +33,22 @@ const CORRUPT: &str = "Invalid JSON in ~/.vox/config.json. Check the file.";
 
 const STYLES: [&str; 4] = ["summary", "explain", "learn", "review"];
 const LEVELS: [&str; 3] = ["A2", "B1", "B2"];
+const QUALITY_STEPS: [i64; 3] = [6, 10, 15];
 const PROGRESS_STEP: u64 = 10;
 const PROGRESS_MAX: u64 = 600;
 const SHADOWING_STEP: u64 = 100;
 const SHADOWING_MAX: u64 = 5000;
-/// 영어 속도는 0.01 단위 정수로 다뤄 부동소수 오차 없이 0.05씩 움직인다.
+/// 속도는 0.01 단위 정수로 다뤄 부동소수 오차 없이 0.05씩 움직인다.
 const SPEED_STEP: i64 = 5;
 const SPEED_RANGE: (i64, i64) = (70, 200);
-const MAX_TAB_ITEMS: usize = 9;
+const MAX_TAB_ITEMS: usize = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Daemon,
     Basic,
     Briefing,
-    Korean,
+    Voice,
     English,
 }
 
@@ -54,17 +57,17 @@ impl Tab {
         Tab::Daemon,
         Tab::Basic,
         Tab::Briefing,
-        Tab::Korean,
+        Tab::Voice,
         Tab::English,
     ];
 
     pub fn title(self) -> &'static str {
         match self {
+            Tab::Daemon => "Daemon",
             Tab::Basic => "General",
             Tab::Briefing => "Briefing",
+            Tab::Voice => "Voice",
             Tab::English => "English",
-            Tab::Daemon => "Daemon",
-            Tab::Korean => "Korean",
         }
     }
 
@@ -76,6 +79,7 @@ impl Tab {
                 Item::Mute,
                 Item::Mode,
                 Item::Companion,
+                Item::NightWhisper,
                 Item::Dnd,
                 Item::Mic,
             ],
@@ -85,10 +89,15 @@ impl Tab {
                 Item::BriefingResume,
                 Item::Progress,
             ],
-            Tab::Korean => &[Item::KoreanEngine, Item::Download, Item::Voice],
-            Tab::English => &[
-                Item::EnglishEngine,
+            Tab::Voice => &[
+                Item::Model,
                 Item::Download,
+                Item::Voice,
+                Item::EmotionMode,
+                Item::SpeechSpeed,
+                Item::Quality,
+            ],
+            Tab::English => &[
                 Item::EnglishVoice,
                 Item::EnglishSpeed,
                 Item::EnglishLevel,
@@ -109,6 +118,7 @@ pub enum Item {
     Mute,
     Mode,
     Companion,
+    NightWhisper,
     Dnd,
     Mic,
     BriefingStyle,
@@ -116,17 +126,19 @@ pub enum Item {
     BriefingResume,
     Progress,
     Language,
+    Model,
     Download,
+    Voice,
+    EmotionMode,
+    SpeechSpeed,
+    Quality,
+    EnglishVoice,
     EnglishSpeed,
     EnglishLevel,
     Terms,
     Repeat,
     Bilingual,
     Shadowing,
-    KoreanEngine,
-    Voice,
-    EnglishEngine,
-    EnglishVoice,
 }
 
 impl Item {
@@ -139,6 +151,7 @@ impl Item {
             Item::Mute => "Mute",
             Item::Mode => "Mode",
             Item::Companion => "Companion voice",
+            Item::NightWhisper => "Night whisper",
             Item::Dnd => "Do Not Disturb sync",
             Item::Mic => "Microphone sync",
             Item::BriefingStyle => "Style",
@@ -146,17 +159,19 @@ impl Item {
             Item::BriefingResume => "After compaction",
             Item::Progress => "Progress interval",
             Item::Language => "Language",
+            Item::Model => "Voice model",
             Item::Download => "Download model",
+            Item::Voice => "Speaker voice",
+            Item::EmotionMode => "Emotion style",
+            Item::SpeechSpeed => "Speech speed",
+            Item::Quality => "Diffusion quality",
+            Item::EnglishVoice => "English voice",
             Item::EnglishSpeed => "Speed",
             Item::EnglishLevel => "Level",
             Item::Terms => "Explain terms",
             Item::Repeat => "Repeat",
             Item::Bilingual => "Korean translation",
             Item::Shadowing => "Sentence pause",
-            Item::KoreanEngine => "Korean model",
-            Item::Voice => "Korean voice",
-            Item::EnglishEngine => "English model",
-            Item::EnglishVoice => "English voice",
         }
     }
 
@@ -164,23 +179,26 @@ impl Item {
         match self {
             Item::Power if service.is_running() => "End playback and clear history",
             Item::Power => "Start the speech service",
-            Item::Restart => "Reload models and clear history",
+            Item::Restart => "Reload model and clear history",
             Item::Install => "Set up agent integrations",
             Item::Language => "Choose the spoken language",
             Item::Mute => "Silence all speech",
             Item::Mode => "Set speech detail and volume",
             Item::Companion => "Enable assistant briefings",
+            Item::NightWhisper => "Soft whisper in night mode",
             Item::Dnd => "Quiet speech in Do Not Disturb",
             Item::Mic => "Quiet speech during mic use",
             Item::BriefingStyle => "Choose how to explain work",
             Item::BriefingStart => "When to announce a new task",
             Item::BriefingResume => "Recap after context compression",
             Item::Progress => "Minimum gap between updates",
-            Item::KoreanEngine => "Read Korean and translations",
-            Item::Voice => "Choose the Korean speaker",
-            Item::EnglishEngine => "Read English originals",
-            Item::EnglishVoice => "Choose the English speaker",
-            Item::Download => "Install the selected model",
+            Item::Model => "48kHz KO/EN streaming",
+            Item::Download => "Install VoxCPM2 model",
+            Item::Voice => "Preset or custom clip",
+            Item::EmotionMode => "Dynamic/Expressive/Calm",
+            Item::SpeechSpeed => "Default speaking pace",
+            Item::Quality => "Steps for audio clarity",
+            Item::EnglishVoice => "Preset or custom clip",
             Item::EnglishSpeed => "Set English playback speed",
             Item::EnglishLevel => "Set vocabulary difficulty",
             Item::Terms => "Define a technical term",
@@ -199,12 +217,14 @@ impl Item {
                 | Item::BriefingStyle
                 | Item::BriefingStart
                 | Item::Progress
+                | Item::Voice
+                | Item::EmotionMode
+                | Item::SpeechSpeed
+                | Item::Quality
+                | Item::EnglishVoice
                 | Item::EnglishSpeed
                 | Item::EnglishLevel
                 | Item::Shadowing
-                | Item::Voice
-                | Item::EnglishEngine
-                | Item::EnglishVoice
         )
     }
 }
@@ -243,6 +263,24 @@ pub fn action_for(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('q') | KeyCode::Esc => Action::Quit,
         _ => return None,
     })
+}
+
+fn display_voice_name(voice: &str) -> String {
+    if let Some(stem) = voice.strip_prefix(CUSTOM_VOICE_PREFIX) {
+        return format!("Custom: {stem}");
+    }
+    if let Some(preset) = VOXCPM2_PRESETS.iter().find(|p| p.id == voice) {
+        return preset.label.to_string();
+    }
+    voice.to_string()
+}
+
+fn quality_label(steps: usize) -> String {
+    match steps {
+        0..=7 => format!("Fast ({steps})"),
+        8..=12 => format!("Balanced ({steps})"),
+        _ => format!("High ({steps})"),
+    }
 }
 
 pub struct QuickSettings {
@@ -284,6 +322,7 @@ impl QuickSettings {
             Item::Mute => on_off(c.muted),
             Item::Mode => c.mode.as_str().to_string(),
             Item::Companion => on_off(c.companion_enabled),
+            Item::NightWhisper => on_off(c.night_whisper),
             Item::Dnd => on_off(c.dnd_sync),
             Item::Mic => on_off(c.mic_sync),
             Item::BriefingStyle => c.briefing_style.clone(),
@@ -299,12 +338,11 @@ impl QuickSettings {
                 seconds => format!("{seconds}s"),
             },
             Item::Language => if c.english { "English" } else { "Korean" }.into(),
+            Item::Model => "VoxCPM2 · 48kHz".into(),
             Item::Download => {
-                let engine = self.selected_engine();
+                let engine = TtsEngine::VoxCpm2;
                 let status = if self.active_model() == Some(engine) {
                     "Downloading"
-                } else if self.downloading.is_some_and(|(target, _)| target == engine) {
-                    "Queued"
                 } else if self.ready(engine) {
                     "Ready"
                 } else if engine.model_ready(&self.home) {
@@ -314,42 +352,29 @@ impl QuickSettings {
                 };
                 format!("{status} · {}", engine.download_size())
             }
+            Item::Voice => c
+                .companion_voice
+                .as_deref()
+                .map(display_voice_name)
+                .unwrap_or_else(|| "Rotate".to_string()),
+            Item::EmotionMode => c.emotion_mode.label().to_string(),
+            Item::SpeechSpeed => format!("{:.2}×", c.valid_speech_speed()),
+            Item::Quality => quality_label(c.valid_synthesis_steps()),
+            Item::EnglishVoice => match c.english_voice.as_str() {
+                "rotate" => "Rotate".to_string(),
+                voice => display_voice_name(voice),
+            },
             Item::EnglishSpeed => format!("{:.2}×", c.english_speed),
             Item::EnglishLevel => c.english_level.clone(),
             Item::Terms => on_off(c.english_terms),
             Item::Repeat => on_off(c.english_repeat),
             Item::Bilingual => on_off(c.english_bilingual),
             Item::Shadowing => format!("{}ms", c.shadowing_ms),
-            Item::KoreanEngine => c.korean_engine.label().into(),
-            Item::EnglishEngine => c.english_engine.label().into(),
-            Item::Voice => c
-                .companion_voice
-                .clone()
-                .unwrap_or_else(|| "Rotate per session".to_string()),
-            Item::EnglishVoice => match c.english_voice.as_str() {
-                "rotate" => "Rotate".to_string(),
-                voice => voice.to_string(),
-            },
-        }
-    }
-
-    fn selected_engine(&self) -> TtsEngine {
-        match self.current_tab() {
-            Tab::English => self.config.english_engine,
-            _ => self.config.korean_engine,
         }
     }
 
     fn active_model(&self) -> Option<TtsEngine> {
-        let (target, _) = self.downloading?;
-        // The base model is installed before any extra engine.
-        Some(
-            if RuntimeState::inspect(&RuntimePaths::for_home(&self.home)).model_ready {
-                target
-            } else {
-                TtsEngine::Supertonic
-            },
-        )
+        self.downloading.map(|(target, _)| target)
     }
 
     fn runtime_ready(&self) -> bool {
@@ -361,7 +386,7 @@ impl QuickSettings {
     }
 
     fn request_download(&mut self) -> Option<TtsEngine> {
-        let engine = self.selected_engine();
+        let engine = TtsEngine::VoxCpm2;
         let name = engine.label();
         if self.ready(engine) {
             self.message = Some(format!("{name} is already installed."));
@@ -369,15 +394,9 @@ impl QuickSettings {
         }
         self.message = Some(if self.runtime_ready() {
             format!("Download {name} ({})? [y/N]", engine.download_size())
-        } else if engine == TtsEngine::Supertonic {
-            format!(
-                "Set up runtime + Supertonic ({})? [y/N]",
-                engine.download_size()
-            )
         } else {
             format!(
-                "Setup + Supertonic ({}) + {name} ({})? [y/N]",
-                TtsEngine::Supertonic.download_size(),
+                "Set up runtime + {name} ({})? [y/N]",
                 engine.download_size()
             )
         });
@@ -387,17 +406,23 @@ impl QuickSettings {
     fn preview_english(&self) -> bool {
         match self.current_tab() {
             Tab::English => true,
-            Tab::Korean => false,
+            Tab::Voice => false,
             _ => self.config.english,
         }
     }
 
     fn hint(&self, item: Item, service: ServiceState) -> &'static str {
         match item {
-            Item::EnglishVoice if self.config.english_engine == TtsEngine::Kokoro => {
-                "US English · p to preview"
-            }
-            Item::KoreanEngine => "Fixed Korean model",
+            Item::Voice => match self.config.companion_voice.as_deref() {
+                Some(v) if v.starts_with(CUSTOM_VOICE_PREFIX) => "Cloned clip · p to preview",
+                Some(v) => TtsEngine::preset(v).description,
+                None => "Rotate voice per session",
+            },
+            Item::EnglishVoice => match self.config.english_voice.as_str() {
+                "rotate" => "Rotate voice per session",
+                v if v.starts_with(CUSTOM_VOICE_PREFIX) => "Cloned clip · p to preview",
+                v => TtsEngine::preset(v).description,
+            },
             _ => item.description(service),
         }
     }
@@ -406,14 +431,24 @@ impl QuickSettings {
         let c = &self.config;
         if self.preview_english() {
             match c.english_voice.as_str() {
-                "rotate" => c.english_engine.voices()[0].to_string(),
+                "rotate" => TtsEngine::VoxCpm2.voices()[0].to_string(),
                 voice => voice.to_string(),
             }
         } else {
             c.companion_voice
                 .clone()
-                .unwrap_or_else(|| c.korean_engine.voices()[0].to_string())
+                .unwrap_or_else(|| TtsEngine::VoxCpm2.voices()[0].to_string())
         }
+    }
+
+    fn available_voices(&self) -> Vec<String> {
+        let mut voices: Vec<String> = TtsEngine::VoxCpm2
+            .voices()
+            .iter()
+            .map(|v| (*v).to_string())
+            .collect();
+        voices.extend(discover_custom_voices(&self.home));
+        voices
     }
 
     /// 화면을 계속 띄울지 돌려준다(Quit이면 false).
@@ -456,9 +491,10 @@ impl QuickSettings {
             }
         };
         let result = match self.item() {
-            Item::Power | Item::Restart | Item::Install | Item::Download => return,
+            Item::Power | Item::Restart | Item::Install | Item::Download | Item::Model => return,
             Item::Mute => ConfigurationCommands::apply_mute(toggle, home),
             Item::Companion => ConfigurationCommands::apply_companion(toggle, home),
+            Item::NightWhisper => briefing(BriefingSetting::NightWhisper(!c.night_whisper)),
             Item::Language => ConfigurationCommands::apply_english(toggle, home),
             Item::Dnd => ConfigurationCommands::apply_dnd(toggle, home),
             Item::Mic => ConfigurationCommands::apply_mic(toggle, home),
@@ -489,6 +525,50 @@ impl QuickSettings {
                 PROGRESS_STEP,
                 PROGRESS_MAX,
             ))),
+            Item::Voice => {
+                // 0번은 세션마다 순환(None), 그 뒤는 내장 프리셋 + ~/.vox/voices/ 커스텀 음성.
+                let mut choices: Vec<Option<String>> = vec![None];
+                choices.extend(self.available_voices().into_iter().map(Some));
+                let at = choices
+                    .iter()
+                    .position(|v| *v == c.companion_voice)
+                    .unwrap_or(0);
+                let next = choices[step(at, choices.len(), forward)].clone();
+                briefing(BriefingSetting::CompanionVoice(next))
+            }
+            Item::EmotionMode => {
+                let at = EmotionMode::ALL
+                    .iter()
+                    .position(|m| *m == c.emotion_mode)
+                    .unwrap_or(0);
+                let next = EmotionMode::ALL[step(at, EmotionMode::ALL.len(), forward)];
+                briefing(BriefingSetting::EmotionMode(next))
+            }
+            Item::SpeechSpeed => {
+                let hundredths = (c.valid_speech_speed() * 100.0).round() as i64;
+                let delta = if forward { SPEED_STEP } else { -SPEED_STEP };
+                let next = (hundredths + delta).clamp(SPEED_RANGE.0, SPEED_RANGE.1);
+                briefing(BriefingSetting::SpeechSpeed(next as f64 / 100.0))
+            }
+            Item::Quality => {
+                let current = c.valid_synthesis_steps() as i64;
+                let at = QUALITY_STEPS
+                    .iter()
+                    .position(|&s| s == current)
+                    .unwrap_or(1);
+                let next = QUALITY_STEPS[step(at, QUALITY_STEPS.len(), forward)];
+                briefing(BriefingSetting::SynthesisSteps(next))
+            }
+            Item::EnglishVoice => {
+                let mut choices = vec!["rotate".to_string()];
+                choices.extend(self.available_voices());
+                let at = choices
+                    .iter()
+                    .position(|v| *v == c.english_voice)
+                    .unwrap_or(0);
+                let next = choices[step(at, choices.len(), forward)].clone();
+                briefing(BriefingSetting::EnglishVoice(next))
+            }
             Item::EnglishSpeed => {
                 let hundredths = (c.english_speed * 100.0).round() as i64;
                 let delta = if forward { SPEED_STEP } else { -SPEED_STEP };
@@ -509,33 +589,6 @@ impl QuickSettings {
                 SHADOWING_STEP,
                 SHADOWING_MAX,
             ))),
-            Item::Voice => {
-                // 0번은 세션마다 순환(None), 그 뒤는 한국어 엔진의 목소리.
-                let mut choices: Vec<Option<String>> = vec![None];
-                choices.extend(c.korean_engine.voices().iter().map(|v| Some(v.to_string())));
-                let at = choices
-                    .iter()
-                    .position(|v| *v == c.companion_voice)
-                    .unwrap_or(0);
-                let next = choices[step(at, choices.len(), forward)].clone();
-                briefing(BriefingSetting::CompanionVoice(next))
-            }
-            Item::KoreanEngine => return,
-            Item::EnglishEngine => {
-                let next = cycle_engine(&TtsEngine::ALL, c.english_engine, forward);
-                briefing(BriefingSetting::EnglishEngine(next))
-            }
-            Item::EnglishVoice => {
-                if c.english_engine.voices().len() == 1 {
-                    return;
-                }
-                let mut choices = vec!["rotate"];
-                choices.extend(c.english_engine.voices());
-                briefing(BriefingSetting::EnglishVoice(cycle(
-                    &choices,
-                    &c.english_voice,
-                )))
-            }
         };
         match result {
             Ok(config) => {
@@ -548,11 +601,6 @@ impl QuickSettings {
             Err(_) => self.message = Some(SAVE_FAILED.to_string()),
         }
     }
-}
-
-fn cycle_engine(engines: &[TtsEngine], current: TtsEngine, forward: bool) -> TtsEngine {
-    let at = engines.iter().position(|e| *e == current).unwrap_or(0);
-    engines[step(at, engines.len(), forward)]
 }
 
 fn step(at: usize, len: usize, forward: bool) -> usize {
@@ -839,11 +887,6 @@ pub fn draw(
             let value = match value.as_str() {
                 "On" => indicator(ServiceState::On),
                 "Off" => indicator(ServiceState::Off),
-                _ if *item == Item::EnglishVoice
-                    && state.config.english_engine.voices().len() == 1 =>
-                {
-                    Span::raw(value)
-                }
                 _ if item.cycles() => Span::raw(format!("‹ {value} ›")),
                 _ => Span::raw(value),
             };
@@ -1001,7 +1044,7 @@ mod tests {
     #[test]
     fn compact_preview_tracks_tab_even_when_listening_language_differs() {
         let home = tempfile::tempdir().unwrap();
-        let mut state = state_at(home.path(), Item::KoreanEngine);
+        let mut state = state_at(home.path(), Item::Model);
         assert!(!state.preview_english());
         state.config.english = false;
         state.apply(Action::GoTab(4));
@@ -1012,25 +1055,79 @@ mod tests {
             .draw(|f| draw(f, &state, ServiceState::On, &[]))
             .unwrap();
         let text = all_text(terminal.backend().buffer());
-        for value in ["5 English", "af_heart", "0.90×"] {
+        for value in ["5 English", "Announcer", "0.90×"] {
             assert!(text.contains(value), "{text}");
         }
     }
 
     #[test]
-    fn language_tabs_group_engines_and_voices() {
+    fn voice_tab_exposes_model_voice_emotion_speed_and_quality() {
         let home = tempfile::tempdir().unwrap();
-        let mut state = state_at(home.path(), Item::KoreanEngine);
-        assert_eq!(state.current_tab(), Tab::Korean);
+        let mut state = state_at(home.path(), Item::Model);
+        assert_eq!(state.current_tab(), Tab::Voice);
         assert_eq!(
-            Tab::Korean.items(),
-            &[Item::KoreanEngine, Item::Download, Item::Voice]
+            Tab::Voice.items(),
+            &[
+                Item::Model,
+                Item::Download,
+                Item::Voice,
+                Item::EmotionMode,
+                Item::SpeechSpeed,
+                Item::Quality,
+            ]
         );
         state.apply(action_for(KeyEvent::new(KeyCode::Char('5'), KeyModifiers::NONE)).unwrap());
         assert_eq!(state.current_tab(), Tab::English);
-        assert!(Tab::English.items().contains(&Item::EnglishEngine));
         assert!(Tab::English.items().contains(&Item::EnglishVoice));
         assert_eq!(state.preview_voice(), state.config.english_voice);
+    }
+
+    #[test]
+    fn voice_tab_includes_custom_reference_clips_from_voices_dir() {
+        let home = tempfile::tempdir().unwrap();
+        let voices_dir = VoxPaths::for_home(home.path()).voices_directory;
+        std::fs::create_dir_all(&voices_dir).unwrap();
+        std::fs::write(voices_dir.join("studio_ko.wav"), b"RIFF").unwrap();
+
+        let mut state = state_at(home.path(), Item::Voice);
+        // announcer -> prev -> None(Rotate) -> prev -> custom:studio_ko
+        state.apply(Action::Prev);
+        assert_eq!(saved(home.path()).companion_voice, None);
+        state.apply(Action::Prev);
+        assert_eq!(
+            saved(home.path()).companion_voice.as_deref(),
+            Some("custom:studio_ko")
+        );
+        assert_eq!(state.value_text(Item::Voice), "Custom: studio_ko");
+    }
+
+    #[test]
+    fn emotion_mode_speech_speed_quality_and_night_whisper_cycle_and_save() {
+        let home = tempfile::tempdir().unwrap();
+        let mut state = state_at(home.path(), Item::EmotionMode);
+        assert_eq!(state.value_text(Item::EmotionMode), "Dynamic");
+        state.apply(Action::Next);
+        assert_eq!(saved(home.path()).emotion_mode, EmotionMode::Expressive);
+        state.apply(Action::Next);
+        assert_eq!(saved(home.path()).emotion_mode, EmotionMode::Calm);
+
+        let mut state = state_at(home.path(), Item::SpeechSpeed);
+        state.apply(Action::Next);
+        assert_eq!(saved(home.path()).speech_speed, 1.05);
+        assert_eq!(state.value_text(Item::SpeechSpeed), "1.05×");
+
+        let mut state = state_at(home.path(), Item::Quality);
+        assert_eq!(state.value_text(Item::Quality), "Balanced (10)");
+        state.apply(Action::Next);
+        assert_eq!(saved(home.path()).synthesis_steps, 15);
+        assert_eq!(state.value_text(Item::Quality), "High (15)");
+        state.apply(Action::Next);
+        assert_eq!(saved(home.path()).synthesis_steps, 6);
+        assert_eq!(state.value_text(Item::Quality), "Fast (6)");
+
+        let mut state = state_at(home.path(), Item::NightWhisper);
+        state.apply(Action::Next);
+        assert!(saved(home.path()).night_whisper);
     }
 
     #[test]
@@ -1060,8 +1157,7 @@ mod tests {
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 16)).unwrap();
         let rows = [
             ("Daemon", "Missing".into()),
-            ("Models", "Supertonic".into()),
-            ("", "Ready".into()),
+            ("Model", "VoxCPM2 · Not downloaded · 3.23 GB".into()),
             ("First audio", "-".into()),
         ];
         terminal
@@ -1141,7 +1237,7 @@ mod tests {
         state.apply(Action::Next);
         assert_eq!(
             saved(home.path()).companion_voice.as_deref(),
-            Some(TtsEngine::Supertonic.voices()[0])
+            Some(TtsEngine::VoxCpm2.voices()[0])
         );
         state.apply(Action::Prev);
         assert_eq!(saved(home.path()).companion_voice, None);
@@ -1228,38 +1324,16 @@ mod tests {
     }
 
     #[test]
-    fn english_voice_cycles_from_rotate() {
+    fn english_voice_cycles_from_rotate_across_presets() {
         let home = tempfile::tempdir().unwrap();
-        set(
-            home.path(),
-            BriefingSetting::EnglishEngine(TtsEngine::Supertonic),
-        );
         set(home.path(), BriefingSetting::EnglishVoice("rotate".into()));
         let mut state = state_at(home.path(), Item::EnglishVoice);
         assert_eq!(state.value_text(Item::EnglishVoice), "Rotate");
         state.apply(Action::Next);
         assert_eq!(
             saved(home.path()).english_voice,
-            TtsEngine::Supertonic.voices()[0]
+            TtsEngine::VoxCpm2.voices()[0]
         );
-    }
-
-    #[test]
-    fn kokoro_is_selectable_only_in_english_and_uses_its_single_voice() {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = state_at(home.path(), Item::KoreanEngine);
-        state.apply(Action::Prev);
-        assert_eq!(saved(home.path()).korean_engine, TtsEngine::Supertonic);
-        let mut state = state_at(home.path(), Item::EnglishEngine);
-        assert_eq!(state.preview_voice(), "af_heart");
-        state.apply(Action::Next);
-        assert_eq!(saved(home.path()).english_engine, TtsEngine::Supertonic);
-        state.apply(Action::Prev);
-        assert_eq!(saved(home.path()).english_engine, TtsEngine::Kokoro);
-        assert_eq!(saved(home.path()).english_voice, "af_heart");
-        let mut state = state_at(home.path(), Item::EnglishVoice);
-        state.apply(Action::Next);
-        assert_eq!(saved(home.path()).english_voice, "af_heart");
     }
 
     #[test]
@@ -1279,44 +1353,20 @@ mod tests {
     }
 
     #[test]
-    fn downloads_target_the_current_language_and_require_confirmation() {
+    fn download_targets_voxcpm2_and_shows_progress() {
         let home = tempfile::tempdir().unwrap();
         let mut state = state_at(home.path(), Item::Download);
-        assert_eq!(state.request_download(), Some(TtsEngine::Supertonic));
+        assert_eq!(state.request_download(), Some(TtsEngine::VoxCpm2));
         assert!(state
             .message
             .as_ref()
             .unwrap()
-            .contains("Supertonic (403.5 MB)? [y/N]"));
-        state.apply(Action::NextTab);
-        state.apply(Action::Down);
-        assert_eq!(state.item(), Item::Download);
-        let target = TtsEngine::Kokoro;
-        assert_eq!(state.request_download(), Some(target));
-        assert!(state
-            .message
-            .as_ref()
-            .unwrap()
-            .contains("Supertonic (403.5 MB) + Kokoro"));
-        assert!(!target.model_ready(home.path()));
+            .contains("VoxCPM2 (3.23 GB)? [y/N]"));
+        let target = TtsEngine::VoxCpm2;
         state.downloading = Some((target, std::time::Instant::now()));
-        let text = all_text(&render(&state));
-        assert!(
-            text.contains(&format!("Queued · {}", target.download_size())),
-            "{text}"
-        );
-        assert!(text.contains("Supertonic · 0 B / 403.5 MB"), "{text}");
-        TtsEngine::Supertonic.mark_model_ready(home.path()).unwrap();
-        std::fs::write(
-            TtsEngine::Supertonic
-                .model_directory(home.path())
-                .join("config.json"),
-            "{}",
-        )
-        .unwrap();
         let dir = target.model_directory(home.path());
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::File::create(dir.join("model"))
+        std::fs::File::create(dir.join("model.safetensors"))
             .unwrap()
             .set_len(target.model().snapshot_bytes.div_ceil(2))
             .unwrap();
@@ -1346,8 +1396,9 @@ mod tests {
         let mut state = QuickSettings::load(home.path());
         for tab in 1..Tab::ALL.len() {
             state.apply(Action::GoTab(tab));
-            if state.current_tab() == Tab::Korean {
-                state.apply(Action::Up); // The first row is read-only, so edit the voice.
+            if state.current_tab() == Tab::Voice {
+                state.apply(Action::Down);
+                state.apply(Action::Down); // Item::Voice
             }
             state.message = None;
             state.apply(Action::Next);
@@ -1384,7 +1435,7 @@ mod tests {
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 20)).unwrap();
         let rows = vec![
             ("Daemon", "Running · Socket OK".to_string()),
-            ("Models", "Supertone/supertonic-3".to_string()),
+            ("Model", "VoxCPM2 · Ready · 3.23 GB".to_string()),
         ];
         terminal
             .draw(|f| draw(f, state, ServiceState::On, &rows))
@@ -1424,7 +1475,7 @@ mod tests {
         let text = all_text(&render(&QuickSettings::load(home.path())));
         for needle in [
             "Running · Socket OK",
-            "Supertone/supertonic-3",
+            "VoxCPM2 · Ready · 3.23 GB",
             "Tab/1–5",
             "r Restart",
             "i Install",
@@ -1508,7 +1559,7 @@ mod tests {
     fn every_tab_keeps_right_border() {
         for tab in 0..Tab::ALL.len() {
             let buffer = render_tab(tab);
-            for (top, bottom) in [(0, 3), (5, 15)] {
+            for (top, bottom) in [(0, 3), (5, 13)] {
                 assert_eq!(buffer[(59, top)].symbol(), "┐", "tab {tab}");
                 for y in top + 1..bottom {
                     let row = row_text(&buffer, y);

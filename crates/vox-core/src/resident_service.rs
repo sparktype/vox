@@ -199,7 +199,8 @@ impl<B: TtsBackend + 'static, A: AudioPlaying + 'static> ResidentService<B, A> {
                 move || VoxConfiguration::load_effective(&config_url, &home_for_dnd),
                 Some(record_error),
             )
-            .with_latency_log(paths.latency_url.clone()),
+            .with_latency_log(paths.latency_url.clone())
+            .with_home(self.home.clone()),
         );
 
         let pid = std::process::id().to_string();
