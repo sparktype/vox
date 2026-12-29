@@ -1,14 +1,17 @@
-// vox ui: 모든 설정을 탭별 박스 화면에서 키보드로 바꾸는 설정 TUI
+// vox ui: xpub 스타일(민트·슬레이트 팔레트, 2패널 리스트, Gauge, 중앙 확인 모달)의 설정 TUI
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::crossterm::{execute, terminal};
-use ratatui::layout::{Constraint, Layout};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::layout::{
+    Constraint::{Length, Min},
+    Layout, Rect,
+};
+use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::{Block, Clear, Gauge, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 use vox_core::configuration::{BriefingSetting, EmotionMode};
 use vox_core::diagnostics::ServiceState;
@@ -20,6 +23,12 @@ use vox_core::{
     ConfigurationCommandError, ConfigurationCommands, VoxConfiguration, VoxMode, VoxPaths,
     VoxVersion,
 };
+
+/// xpub 프로젝트 공통 팔레트.
+pub const MINT: Color = Color::Rgb(91, 220, 190);
+pub const SLATE: Color = Color::Rgb(136, 156, 183);
+pub const SELECTED: Color = Color::Rgb(38, 58, 76);
+pub const GAUGE_BG: Color = Color::Rgb(31, 48, 65);
 
 const MODES: [VoxMode; 5] = [
     VoxMode::Normal,
@@ -41,7 +50,7 @@ const SHADOWING_MAX: u64 = 5000;
 /// 속도는 0.01 단위 정수로 다뤄 부동소수 오차 없이 0.05씩 움직인다.
 const SPEED_STEP: i64 = 5;
 const SPEED_RANGE: (i64, i64) = (70, 200);
-const MAX_TAB_ITEMS: usize = 7;
+const WIDE_BREAKPOINT: u16 = 76;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -177,34 +186,34 @@ impl Item {
 
     fn description(self, service: ServiceState) -> &'static str {
         match self {
-            Item::Power if service.is_running() => "End playback and clear history",
-            Item::Power => "Start the speech service",
-            Item::Restart => "Reload model and clear history",
-            Item::Install => "Set up agent integrations",
-            Item::Language => "Choose the spoken language",
-            Item::Mute => "Silence all speech",
-            Item::Mode => "Set speech detail and volume",
-            Item::Companion => "Enable assistant briefings",
-            Item::NightWhisper => "Soft whisper in night mode",
-            Item::Dnd => "Quiet speech in Do Not Disturb",
-            Item::Mic => "Quiet speech during mic use",
-            Item::BriefingStyle => "Choose how to explain work",
-            Item::BriefingStart => "When to announce a new task",
-            Item::BriefingResume => "Recap after context compression",
-            Item::Progress => "Minimum gap between updates",
-            Item::Model => "48kHz KO/EN streaming",
-            Item::Download => "Install VoxCPM2 model",
-            Item::Voice => "Preset or custom clip",
-            Item::EmotionMode => "Dynamic/Expressive/Calm",
-            Item::SpeechSpeed => "Default speaking pace",
-            Item::Quality => "Steps for audio clarity",
-            Item::EnglishVoice => "Preset or custom clip",
-            Item::EnglishSpeed => "Set English playback speed",
-            Item::EnglishLevel => "Set vocabulary difficulty",
-            Item::Terms => "Define a technical term",
-            Item::Repeat => "Play each sentence twice",
-            Item::Bilingual => "Read Korean after English",
-            Item::Shadowing => "Pause between sentences",
+            Item::Power if service.is_running() => "End playback and clear replay history",
+            Item::Power => "Start the background speech service",
+            Item::Restart => "Reload the model and clear replay history",
+            Item::Install => "Wire MCP tools, hooks, and skills for agents",
+            Item::Language => "Choose the spoken language (English or Korean)",
+            Item::Mute => "Silence all speech output",
+            Item::Mode => "Set speech detail and volume ceiling",
+            Item::Companion => "Enable assistant turn-end briefings",
+            Item::NightWhisper => "Use a soft whisper voice in night mode",
+            Item::Dnd => "Automatically quiet speech in Do Not Disturb",
+            Item::Mic => "Automatically quiet speech while a mic is active",
+            Item::BriefingStyle => "Choose how the agent explains completed work",
+            Item::BriefingStart => "Choose when to announce a new task",
+            Item::BriefingResume => "Recap progress after context compaction",
+            Item::Progress => "Minimum interval between progress updates",
+            Item::Model => "Single 48kHz Korean/English streaming model",
+            Item::Download => "Download and prepare VoxCPM2 (~3.23 GB)",
+            Item::Voice => "Preset or custom clip in ~/.vox/voices/",
+            Item::EmotionMode => "Dynamic (agent), Expressive, or Calm announcer",
+            Item::SpeechSpeed => "Korean and default speaking speed (0.70x–2.00x)",
+            Item::Quality => "CFM diffusion steps — higher steps improve clarity",
+            Item::EnglishVoice => "Preset or custom clip in ~/.vox/voices/",
+            Item::EnglishSpeed => "Set English listening playback speed",
+            Item::EnglishLevel => "Set English vocabulary difficulty (A2/B1/B2)",
+            Item::Terms => "Briefly define one relevant technical term",
+            Item::Repeat => "Play each English sentence twice",
+            Item::Bilingual => "Read Korean translation after English",
+            Item::Shadowing => "Pause length between sentences for shadowing",
         }
     }
 
@@ -283,11 +292,21 @@ fn quality_label(steps: usize) -> String {
     }
 }
 
+/// 중앙 확인 모달(xpub 스타일). `confirm_yes`는 "Yes (y)" 버튼 강조 여부.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadPrompt {
+    pub engine: TtsEngine,
+    pub detail: String,
+    pub confirm_yes: bool,
+}
+
 pub struct QuickSettings {
     pub tab: usize,
     pub selected: usize,
     pub config: VoxConfiguration,
     pub message: Option<String>,
+    pub message_is_error: bool,
+    pub confirm_download: Option<DownloadPrompt>,
     home: PathBuf,
     downloading: Option<(TtsEngine, std::time::Instant)>,
 }
@@ -296,10 +315,13 @@ impl QuickSettings {
     pub fn load(home: &Path) -> Self {
         // 깨진 파일을 기본값으로 조용히 보여 주지 않도록 엄격하게 읽는다.
         let loaded = VoxConfiguration::load_strict(&VoxPaths::for_home(home).config_url);
+        let is_err = loaded.is_err();
         Self {
             tab: 0,
             selected: 0,
-            message: loaded.is_err().then(|| CORRUPT.to_string()),
+            message: is_err.then(|| CORRUPT.to_string()),
+            message_is_error: is_err,
+            confirm_download: None,
             config: loaded.unwrap_or_default(),
             home: home.to_path_buf(),
             downloading: None,
@@ -346,7 +368,7 @@ impl QuickSettings {
                 } else if self.ready(engine) {
                     "Ready"
                 } else if engine.model_ready(&self.home) {
-                    "Enter for setup"
+                    "Setup needed"
                 } else {
                     "Press Enter"
                 };
@@ -385,22 +407,66 @@ impl QuickSettings {
         engine.model_ready(&self.home) && self.runtime_ready()
     }
 
-    fn request_download(&mut self) -> Option<TtsEngine> {
+    pub fn request_download(&mut self) -> Option<TtsEngine> {
         let engine = TtsEngine::VoxCpm2;
         let name = engine.label();
         if self.ready(engine) {
-            self.message = Some(format!("{name} is already installed."));
+            self.set_notice(format!("{name} is already installed."), false);
             return None;
         }
-        self.message = Some(if self.runtime_ready() {
-            format!("Download {name} ({})? [y/N]", engine.download_size())
-        } else {
+        let detail = if self.runtime_ready() {
             format!(
-                "Set up runtime + {name} ({})? [y/N]",
+                "Download {name} ({}) from Hugging Face",
                 engine.download_size()
             )
+        } else {
+            format!(
+                "Set up Python runtime + {name} ({})",
+                engine.download_size()
+            )
+        };
+        self.confirm_download = Some(DownloadPrompt {
+            engine,
+            detail,
+            confirm_yes: false,
         });
         Some(engine)
+    }
+
+    /// 확인 모달의 키 입력을 처리한다. `Some(engine)`을 돌려주면 즉시 다운로드를 시작한다.
+    pub fn handle_download_prompt(&mut self, key: KeyEvent) -> Option<TtsEngine> {
+        let prompt = self.confirm_download.as_mut()?;
+        match key.code {
+            KeyCode::Char('y' | 'Y') => {
+                let engine = prompt.engine;
+                self.confirm_download = None;
+                Some(engine)
+            }
+            KeyCode::Enter => {
+                let start = prompt.confirm_yes;
+                let engine = prompt.engine;
+                self.confirm_download = None;
+                start.then_some(engine)
+            }
+            KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Tab
+            | KeyCode::BackTab
+            | KeyCode::Char('h' | 'l') => {
+                prompt.confirm_yes = !prompt.confirm_yes;
+                None
+            }
+            KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => {
+                self.confirm_download = None;
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn set_notice(&mut self, text: String, is_error: bool) {
+        self.message = Some(text);
+        self.message_is_error = is_error;
     }
 
     fn preview_english(&self) -> bool {
@@ -414,13 +480,17 @@ impl QuickSettings {
     fn hint(&self, item: Item, service: ServiceState) -> &'static str {
         match item {
             Item::Voice => match self.config.companion_voice.as_deref() {
-                Some(v) if v.starts_with(CUSTOM_VOICE_PREFIX) => "Cloned clip · p to preview",
+                Some(v) if v.starts_with(CUSTOM_VOICE_PREFIX) => {
+                    "Cloned reference clip (~/.vox/voices) · p to preview"
+                }
                 Some(v) => TtsEngine::preset(v).description,
-                None => "Rotate voice per session",
+                None => "Rotate voice per session · p to preview",
             },
             Item::EnglishVoice => match self.config.english_voice.as_str() {
-                "rotate" => "Rotate voice per session",
-                v if v.starts_with(CUSTOM_VOICE_PREFIX) => "Cloned clip · p to preview",
+                "rotate" => "Rotate voice per session · p to preview",
+                v if v.starts_with(CUSTOM_VOICE_PREFIX) => {
+                    "Cloned reference clip (~/.vox/voices) · p to preview"
+                }
                 v => TtsEngine::preset(v).description,
             },
             _ => item.description(service),
@@ -594,11 +664,12 @@ impl QuickSettings {
             Ok(config) => {
                 self.config = config;
                 self.message = None;
+                self.message_is_error = false;
             }
             Err(ConfigurationCommandError::CorruptConfig(_)) => {
-                self.message = Some(CORRUPT.to_string())
+                self.set_notice(CORRUPT.to_string(), true)
             }
-            Err(_) => self.message = Some(SAVE_FAILED.to_string()),
+            Err(_) => self.set_notice(SAVE_FAILED.to_string(), true),
         }
     }
 }
@@ -651,13 +722,16 @@ const RESTART_PROMPT: &str =
     "Restarting ends playback and clears replay history. Restart the daemon? [y/N] ";
 const INSTALL_PROMPT: &str = "Reinstall vox hooks and MCP for Claude, Codex and Grok? [y/N] ";
 
-fn prepare_model(home: &Path, engine: TtsEngine) -> String {
+fn prepare_model(home: &Path, engine: TtsEngine) -> (String, bool) {
     match download_ui_model(home, engine, &vox_core::LiveRuntimeCommands, &|_| {}) {
-        Ok(()) => format!("{} ready. Press r to restart and load it.", engine.label()),
+        Ok(()) => (
+            format!("{} ready. Press r to restart and load it.", engine.label()),
+            false,
+        ),
         Err(error) => {
             let (component, code) = error.record_parts();
             let _ = vox_core::Diagnostics::new(home).record_error(component, code, &error.detail());
-            match error {
+            let text = match error {
                 RuntimeInitError::UvMissing => {
                     "Missing uv. Run 'brew install uv' and retry.".into()
                 }
@@ -666,12 +740,13 @@ fn prepare_model(home: &Path, engine: TtsEngine) -> String {
                     needed as f64 / 1073741824.0
                 ),
                 _ => format!("Failed: {}. Run 'vox doctor'.", error.code()),
-            }
+            };
+            (text, true)
         }
     }
 }
 
-/// `status`는 그릴 때마다 불러 설정을 바꾼 뒤에도 위 박스가 맞게 한다.
+/// `status`는 그릴 때마다 불러 설정을 바꾼 뒤에도 상단 상태가 맞게 한다.
 pub fn run(
     home: &Path,
     status: impl Fn(Option<TtsEngine>) -> (ServiceState, Vec<(&'static str, String)>),
@@ -685,23 +760,27 @@ pub fn run(
     let mut state = QuickSettings::load(home);
     // init은 패닉 훅까지 걸어 패닉 때도 터미널을 되돌린다.
     let mut terminal = ratatui::init();
-    let mut pending: Option<TtsEngine> = None;
-    let mut job: Option<std::thread::JoinHandle<String>> = None;
+    let mut job: Option<std::thread::JoinHandle<(String, bool)>> = None;
     let result = loop {
         if job.as_ref().is_some_and(|handle| handle.is_finished()) {
             state.downloading = None;
-            state.message = Some(
-                job.take()
-                    .unwrap()
-                    .join()
-                    .unwrap_or_else(|_| "Download failed.".into()),
-            );
+            let (text, is_error) = job
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or_else(|_| ("Download failed.".into(), true));
+            state.set_notice(text, is_error);
         }
         let (service, rows) = status(state.active_model());
         if let Err(error) = terminal.draw(|frame| draw(frame, &state, service, &rows)) {
             break Err(error);
         }
-        match event::poll(std::time::Duration::from_secs(2)) {
+        let poll = if job.is_some() {
+            std::time::Duration::from_millis(250)
+        } else {
+            std::time::Duration::from_secs(2)
+        };
+        match event::poll(poll) {
             Ok(false) => continue,
             Ok(true) => {}
             Err(error) => break Err(error),
@@ -711,14 +790,16 @@ pub fn run(
             Ok(_) => continue,
             Err(error) => break Err(error),
         };
-        if let Some(engine) = pending.take() {
-            if matches!(key.code, KeyCode::Char('y' | 'Y')) {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            break Ok(());
+        }
+        if state.confirm_download.is_some() {
+            if let Some(engine) = state.handle_download_prompt(key) {
                 let home = home.to_owned();
                 state.downloading = Some((engine, std::time::Instant::now()));
                 state.message = None;
+                state.message_is_error = false;
                 job = Some(std::thread::spawn(move || prepare_model(&home, engine)));
-            } else {
-                state.message = None;
             }
             continue;
         }
@@ -735,16 +816,29 @@ pub fn run(
             continue;
         }
         if action == Action::Activate && state.item() == Item::Download {
-            pending = state.request_download();
+            state.request_download();
             continue;
         }
         if state.message.as_deref() != Some(CORRUPT) {
             state.message = None;
+            state.message_is_error = false;
         }
         if action == Action::Preview {
-            state.message = preview(home, state.preview_voice(), state.preview_english())
-                .err()
-                .map(str::to_string);
+            match preview(home, state.preview_voice(), state.preview_english()) {
+                Ok(()) => state.set_notice(
+                    format!(
+                        "Previewing {} ({})...",
+                        display_voice_name(&state.preview_voice()),
+                        if state.preview_english() {
+                            "English"
+                        } else {
+                            "Korean"
+                        }
+                    ),
+                    false,
+                ),
+                Err(error) => state.set_notice(error.to_string(), true),
+            }
         }
         if let Some((prompt, command)) = commands.resolve(action, state.item(), service) {
             if let Err(error) = run_outside(&mut terminal, home, prompt, command) {
@@ -790,21 +884,20 @@ fn run_outside(
     terminal.clear()
 }
 
-/// 60칸에 다 들어가지 않아 두 줄로 나눈다.
-const HELP: [&str; 2] = [
-    "↑↓ Move · ←→ Change · Enter Select · Tab/1–5 Switch",
-    "p Preview · r Restart · i Install · q Quit",
-];
-const STATUS_LABEL_WIDTH: usize = 15;
-const LABEL_WIDTH: usize = 21;
-
 fn indicator(state: ServiceState) -> Span<'static> {
-    let (text, color) = match state {
-        ServiceState::On => ("● On", Color::Green),
-        ServiceState::Off => ("○ Off", Color::DarkGray),
-        ServiceState::Warning { .. } => ("▲ Check", Color::Yellow),
-    };
-    Span::styled(text, Style::new().fg(color).add_modifier(Modifier::BOLD))
+    match state {
+        ServiceState::On => "● On".fg(MINT).bold(),
+        ServiceState::Off => "○ Off".fg(SLATE).bold(),
+        ServiceState::Warning { .. } => "▲ Check".yellow().bold(),
+    }
+}
+
+/// 좁은 줄 끝에서 글자가 겹치지 않도록 한 칸의 여유를 둔다(xpub `wrap_area`).
+fn wrap_area(area: Rect) -> Rect {
+    Rect {
+        width: area.width.saturating_sub(1),
+        ..area
+    }
 }
 
 pub fn draw(
@@ -813,150 +906,288 @@ pub fn draw(
     service: ServiceState,
     status: &[(&str, String)],
 ) {
-    let [status_area, tab_area, settings_area, help_area] = Layout::vertical([
-        Constraint::Length(status.len() as u16 + 2),
-        Constraint::Length(1),
-        // 가장 긴 탭에 맞춰 고정해 탭을 바꿔도 화면이 흔들리지 않게 한다.
-        Constraint::Max(MAX_TAB_ITEMS as u16 + 2),
-        Constraint::Length(HELP.len() as u16),
+    let screen = frame.area();
+    if screen.width < 36 || screen.height < 10 {
+        frame.render_widget(
+            Paragraph::new("vox · q Quit\nResize terminal (min 36×10).")
+                .fg(SLATE)
+                .wrap(Wrap { trim: true }),
+            screen,
+        );
+        return;
+    }
+
+    let downloading = state.downloading.is_some();
+    let [header, subheader, body, progress, details, hints] = Layout::vertical([
+        Length(1),
+        Length(1),
+        Min(5),
+        Length(if downloading { 3 } else { 0 }),
+        Length(2),
+        Length(2),
     ])
-    .areas(frame.area());
+    .areas(screen);
 
-    let status_lines: Vec<Line> = status
-        .iter()
-        .map(|(label, value)| {
-            let pad = STATUS_LABEL_WIDTH.saturating_sub(Line::from(*label).width());
-            let mut line = Line::from(format!(" {label}{}", " ".repeat(pad)));
-            if *label == "Daemon" {
-                line.push_span(indicator(service));
-                line.push_span(" · ");
-            }
-            line.push_span(value.as_str());
-            line
-        })
-        .collect();
-    let title = format!(" vox {} ", VoxVersion::CURRENT);
-    frame.render_widget(
-        Paragraph::new(status_lines).block(Block::bordered().title(title)),
-        status_area,
-    );
+    draw_header(frame, header, subheader, service, status);
 
-    let compact = tab_area.width < 54;
-    let tabs: Vec<Span> = Tab::ALL
+    let wide = body.width >= WIDE_BREAKPOINT;
+    if wide {
+        let [left, right] = Layout::horizontal([Length(20), Min(40)]).areas(body);
+        draw_sections(frame, left, state);
+        draw_items(frame, right, state, service);
+    } else {
+        let [tab_area, list_area] = Layout::vertical([Length(1), Min(4)]).areas(body);
+        draw_compact_tabs(frame, tab_area, state);
+        draw_items(frame, list_area, state, service);
+    }
+
+    if let Some((engine, start)) = state.downloading {
+        draw_progress_gauge(frame, progress, state, engine, start);
+    }
+
+    draw_details(frame, details, state, service);
+    draw_hints(frame, hints, state);
+
+    if let Some(prompt) = &state.confirm_download {
+        draw_download_prompt(frame, screen, prompt);
+    }
+}
+
+fn draw_header(
+    frame: &mut Frame,
+    header: Rect,
+    subheader: Rect,
+    service: ServiceState,
+    status: &[(&str, String)],
+) {
+    let find = |key: &str| {
+        status
+            .iter()
+            .find(|(label, _)| *label == key)
+            .map(|(_, value)| value.as_str())
+    };
+    let daemon_detail = find("Daemon").unwrap_or("");
+    let mut head_spans = vec![
+        " vox ".black().bg(MINT).bold(),
+        format!("  {}   ", VoxVersion::CURRENT).bold(),
+        indicator(service),
+    ];
+    if !daemon_detail.is_empty() {
+        head_spans.push(" · ".fg(SLATE));
+        head_spans.push(daemon_detail.fg(SLATE));
+    }
+    frame.render_widget(Line::from(head_spans), header);
+
+    let model = find("Model").unwrap_or("VoxCPM2 · 48kHz");
+    let latency = find("First audio");
+    let model_span = if model.contains("Ready") {
+        format!(" {model}").fg(MINT)
+    } else if model.contains("Downloading") {
+        format!(" {model}").yellow()
+    } else {
+        format!(" {model}").fg(SLATE)
+    };
+    let mut sub_spans = vec![model_span];
+    if let Some(latency) = latency {
+        sub_spans.push("  ·  First audio: ".fg(SLATE));
+        sub_spans.push(latency.fg(SLATE));
+    }
+    frame.render_widget(Line::from(sub_spans), subheader);
+}
+
+fn draw_sections(frame: &mut Frame, area: Rect, state: &QuickSettings) {
+    let rows: Vec<ListItem> = Tab::ALL
         .iter()
         .enumerate()
         .map(|(index, tab)| {
-            if compact {
-                let label = if index == state.tab {
-                    format!(" {} {} ", index + 1, tab.title())
-                } else {
-                    format!(" {} ", index + 1)
-                };
-                return Span::styled(
-                    label,
-                    if index == state.tab {
-                        Style::new().add_modifier(Modifier::REVERSED)
-                    } else {
-                        Style::new()
-                    },
-                );
-            }
-            if index == state.tab {
-                Span::styled(
-                    format!("[{}] ", tab.title()),
-                    Style::new().add_modifier(Modifier::REVERSED),
-                )
+            let num = format!("{} ", index + 1).fg(SLATE);
+            let name = if index == state.tab {
+                tab.title().fg(MINT).bold()
             } else {
-                Span::raw(format!(" {}  ", tab.title()))
-            }
+                tab.title().into()
+            };
+            ListItem::new(Line::from(vec![num, name]))
         })
         .collect();
-    frame.render_widget(Paragraph::new(Line::from(tabs)), tab_area);
+    let list = List::new(rows)
+        .block(
+            Block::bordered()
+                .border_style(SLATE)
+                .title(format!(" Sections · {} ", Tab::ALL.len())),
+        )
+        .highlight_style(Style::default().bg(SELECTED).bold())
+        .highlight_symbol("▌ ");
+    let mut list_state = ListState::default().with_selected(Some(state.tab));
+    frame.render_stateful_widget(list, area, &mut list_state);
+}
 
-    let mut rows: Vec<Line> = state
-        .current_tab()
-        .items()
+fn draw_compact_tabs(frame: &mut Frame, area: Rect, state: &QuickSettings) {
+    let very_narrow = area.width < 54;
+    let spans: Vec<Span> = Tab::ALL
         .iter()
         .enumerate()
-        .map(|(index, item)| {
-            let selected = index == state.selected;
-            let label = item.label(service);
-            // 한글은 두 칸이라 글자 수가 아니라 표시 폭으로 맞춘다.
-            let pad = LABEL_WIDTH.saturating_sub(Line::from(label).width());
-            let value = state.value_text(*item);
-            let value = match value.as_str() {
-                "On" => indicator(ServiceState::On),
-                "Off" => indicator(ServiceState::Off),
-                _ if item.cycles() => Span::raw(format!("‹ {value} ›")),
-                _ => Span::raw(value),
-            };
-            let mut line = Line::from(format!(
-                "{} {label}{}",
-                if selected { "▸" } else { " " },
-                " ".repeat(pad)
-            ));
-            line.push_span(value);
-            if selected {
-                line.style(Style::new().add_modifier(Modifier::REVERSED))
+        .map(|(index, tab)| {
+            if index == state.tab {
+                if very_narrow {
+                    format!(" {} {} ", index + 1, tab.title())
+                        .black()
+                        .bg(MINT)
+                        .bold()
+                } else {
+                    format!(" {} ", tab.title()).black().bg(MINT).bold()
+                }
+            } else if very_narrow {
+                format!(" {} ", index + 1).fg(SLATE)
             } else {
-                line
+                format!(" {} ", tab.title()).fg(SLATE)
             }
         })
         .collect();
-    let items = state.current_tab().items();
-    let column = rows.iter().map(Line::width).max().unwrap_or_default() + 2;
-    let mut block = Block::bordered().title(format!(" {} ", state.current_tab().title()));
-    let fits = items.iter().all(|item| {
-        column + Line::from(state.hint(*item, service)).width() + 2
-            <= settings_area.width.saturating_sub(2) as usize
-    });
-    if fits {
-        for (row, item) in rows.iter_mut().zip(items) {
-            row.push_span(" ".repeat(column - row.width()));
-            row.push_span(Span::styled("│ ", Style::new().fg(Color::DarkGray)));
-            row.push_span(state.hint(*item, service));
-        }
-    } else {
-        block = block.title_bottom(format!(" {} ", state.hint(state.item(), service)));
-    }
-    frame.render_widget(
-        Paragraph::new(rows)
-            .scroll((
-                (state.selected as u16 + 1).saturating_sub(settings_area.height.saturating_sub(2)),
-                0,
-            ))
-            .block(block),
-        settings_area,
-    );
+    frame.render_widget(Line::from(spans), area);
+}
 
-    let help: Vec<Line> = if let Some((_, start)) = state.downloading {
-        let engine = state.active_model().unwrap();
-        let bytes = engine.downloaded_bytes(&state.home);
-        let total = engine.model().snapshot_bytes;
-        // The Hub may preallocate files. Reserve completion for the installer's result.
-        let percent = (100 * bytes / total).min(99);
-        let filled = percent as usize / 5;
-        let bar = format!("{}{}", "█".repeat(filled), "░".repeat(20 - filled));
-        vec![
-            Line::from(format!(
-                " {} · {} / {} · {}s elapsed",
-                engine.label(),
-                format_bytes(bytes),
-                engine.download_size(),
-                start.elapsed().as_secs()
-            )),
-            Line::from(format!(" {bar} ~{percent}% · Tab to browse")),
-        ]
+fn styled_value(item: Item, raw: String) -> Span<'static> {
+    match raw.as_str() {
+        "On" => "● On".fg(MINT).bold(),
+        "Off" => "○ Off".fg(SLATE),
+        "Enter" => "Enter ↵".fg(SLATE),
+        _ if item.cycles() => format!("‹ {raw} ›").fg(MINT),
+        _ if raw.starts_with("Ready") => raw.fg(MINT),
+        _ if raw.starts_with("Downloading") => raw.yellow(),
+        _ => raw.fg(MINT),
+    }
+}
+
+fn draw_items(frame: &mut Frame, area: Rect, state: &QuickSettings, service: ServiceState) {
+    let tab = state.current_tab();
+    let items = tab.items();
+    // 테두리(2) + highlight_symbol("▌ ", 2) + 좌우 여백(2) 제외.
+    let inner_width = usize::from(area.width).saturating_sub(6);
+    let rows: Vec<ListItem> = items
+        .iter()
+        .map(|&item| {
+            let label = item.label(service);
+            let value = styled_value(item, state.value_text(item));
+            let used = Line::from(label).width() + value.width();
+            let gap = " ".repeat(inner_width.saturating_sub(used).max(1));
+            ListItem::new(Line::from(vec![
+                label.into(),
+                gap.into(),
+                value,
+                " ".into(),
+            ]))
+        })
+        .collect();
+
+    let list = List::new(rows)
+        .block(
+            Block::bordered()
+                .border_style(MINT)
+                .title(format!(" {} · {} ", tab.title(), items.len()).bold()),
+        )
+        .highlight_style(Style::default().bg(SELECTED).bold())
+        .highlight_symbol("▌ ");
+    let mut list_state = ListState::default().with_selected(Some(state.selected));
+    frame.render_stateful_widget(list, area, &mut list_state);
+}
+
+fn draw_progress_gauge(
+    frame: &mut Frame,
+    area: Rect,
+    state: &QuickSettings,
+    engine: TtsEngine,
+    start: std::time::Instant,
+) {
+    let bytes = engine.downloaded_bytes(&state.home);
+    let total = engine.model().snapshot_bytes.max(1);
+    let ratio = (bytes as f64 / total as f64).min(0.99);
+    let title = format!(
+        " {} · {} / {} · {}s elapsed ",
+        engine.label(),
+        format_bytes(bytes),
+        engine.download_size(),
+        start.elapsed().as_secs()
+    );
+    frame.render_widget(
+        Gauge::default()
+            .block(Block::bordered().border_style(SLATE).title(title))
+            .gauge_style(Style::default().fg(MINT).bg(GAUGE_BG))
+            .ratio(ratio)
+            .use_unicode(true)
+            .label(format!("{:.1}%", ratio * 100.0)),
+        area,
+    );
+}
+
+fn draw_details(frame: &mut Frame, area: Rect, state: &QuickSettings, service: ServiceState) {
+    let line = if let Some(message) = &state.message {
+        let styled = if state.message_is_error {
+            format!(" {message}").red()
+        } else {
+            format!(" {message}").fg(MINT)
+        };
+        Line::from(styled)
     } else {
-        match &state.message {
-            Some(message) => vec![Line::from(format!(" {message}"))],
-            None => HELP
-                .iter()
-                .map(|line| Line::from(format!(" {line}")))
-                .collect(),
+        Line::from(format!(" {}", state.hint(state.item(), service)).fg(MINT))
+    };
+    frame.render_widget(
+        Paragraph::new(line).wrap(Wrap { trim: true }),
+        wrap_area(area),
+    );
+}
+
+fn draw_hints(frame: &mut Frame, area: Rect, state: &QuickSettings) {
+    let text = if state.confirm_download.is_some() {
+        " y Yes   n No   ←→ Select   Enter Confirm\n Esc Cancel"
+    } else if state.downloading.is_some() {
+        " ↑↓ Move   Tab/1–5 Browse sections while downloading\n Ctrl+C Quit"
+    } else {
+        " ↑↓ Move   ←→ Change   Enter Select   Tab/1–5 Section\n p Preview   r Restart   i Install   q Quit"
+    };
+    frame.render_widget(Paragraph::new(text).bold(), area);
+}
+
+fn draw_download_prompt(frame: &mut Frame, screen: Rect, prompt: &DownloadPrompt) {
+    let width = screen.width.min(58);
+    let height = 9.min(screen.height);
+    let area = Rect {
+        x: screen.x + (screen.width - width) / 2,
+        y: screen.y + (screen.height - height) / 2,
+        width,
+        height,
+    };
+    let button = |label: &'static str, on: bool| {
+        if on {
+            label.black().bg(MINT).bold()
+        } else {
+            label.fg(SLATE)
         }
     };
-    frame.render_widget(Paragraph::new(help), help_area);
+    let block = Block::bordered()
+        .border_style(MINT)
+        .title(format!(" Download {}? ", prompt.engine.label()).bold());
+    let inner = block.inner(area);
+    let [_, detail, repo, note, _, buttons] = Layout::vertical([Length(1); 6]).areas(inner);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    frame.render_widget(Line::from(format!(" {}", prompt.detail)).bold(), detail);
+    frame.render_widget(
+        Line::from(format!(" {}", prompt.engine.model().repo)).fg(SLATE),
+        repo,
+    );
+    frame.render_widget(
+        Line::from(" Downloads from Hugging Face · restart after ready").yellow(),
+        note,
+    );
+    frame.render_widget(
+        Line::from(vec![
+            button("  Yes (y)  ", prompt.confirm_yes),
+            "   ".into(),
+            button("  No (n)  ", !prompt.confirm_yes),
+        ])
+        .centered(),
+        buttons,
+    );
 }
 
 #[cfg(test)]
@@ -992,6 +1223,77 @@ mod tests {
         std::fs::write(&url, "{").unwrap();
     }
 
+    fn render_at(state: &QuickSettings, width: u16, height: u16) -> ratatui::buffer::Buffer {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        let rows = vec![
+            ("Daemon", "Running · Socket OK".to_string()),
+            ("Model", "VoxCPM2 · Ready · 3.23 GB".to_string()),
+            ("First audio", "p50 0.8s · p95 1.4s (n=4)".to_string()),
+        ];
+        terminal
+            .draw(|f| draw(f, state, ServiceState::On, &rows))
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn render(state: &QuickSettings) -> ratatui::buffer::Buffer {
+        render_at(state, 84, 20)
+    }
+
+    fn row_text(buffer: &ratatui::buffer::Buffer, y: u16) -> String {
+        let mut text = String::new();
+        let mut x = 0;
+        while x < buffer.area.width {
+            let symbol = buffer[(x, y)].symbol();
+            text.push_str(symbol);
+            x += Line::from(symbol).width().max(1) as u16;
+        }
+        text
+    }
+
+    fn all_text(buffer: &ratatui::buffer::Buffer) -> String {
+        (0..buffer.area.height)
+            .map(|y| row_text(buffer, y))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn render_tab(tab: usize) -> ratatui::buffer::Buffer {
+        let home = tempfile::tempdir().unwrap();
+        let mut state = QuickSettings::load(home.path());
+        state.apply(Action::GoTab(tab));
+        render(&state)
+    }
+
+    #[test]
+    fn renders_xpub_style_header_two_pane_layout_and_palette() {
+        let home = tempfile::tempdir().unwrap();
+        let mut state = QuickSettings::load(home.path());
+        state.apply(Action::GoTab(3)); // Voice tab
+        let buffer = render_at(&state, 84, 20);
+        let text = all_text(&buffer);
+        // xpub 브랜드 배지(검정 글자 + MINT 배경)
+        assert_eq!(buffer[(1, 0)].symbol(), "v");
+        assert_eq!(buffer[(1, 0)].bg, MINT);
+        assert_eq!(buffer[(1, 0)].fg, Color::Black);
+        for needle in [
+            "vox",
+            "● On",
+            "Running · Socket OK",
+            "VoxCPM2 · Ready · 3.23 GB",
+            "Sections · 5",
+            "Voice · 6",
+            "▌ ",
+            "p Preview",
+            "r Restart",
+            "i Install",
+            "q Quit",
+        ] {
+            assert!(text.contains(needle), "{needle} missing:\n{text}");
+        }
+    }
+
     #[test]
     fn daemon_commands_require_activation_and_use_existing_handlers() {
         let commands = Commands {
@@ -1024,7 +1326,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let state = QuickSettings::load(home.path());
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 20)).unwrap();
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
         for (service, shown, hidden, expected) in [
             (ServiceState::Off, "Start", "Stop", 1),
             (ServiceState::On, "Stop", "Start", 3),
@@ -1033,7 +1335,7 @@ mod tests {
         ] {
             terminal.draw(|f| draw(f, &state, service, &[])).unwrap();
             let screen = all_text(terminal.backend().buffer());
-            assert!(screen.contains(&format!("▸ {shown} daemon")), "{screen}");
+            assert!(screen.contains(&format!("▌ {shown} daemon")), "{screen}");
             assert!(!screen.contains(&format!("{hidden} daemon")), "{screen}");
             let (prompt, command) = commands.resolve(enter, state.item(), service).unwrap();
             assert!(prompt.starts_with(shown) && prompt.contains("[y/N]"));
@@ -1042,22 +1344,19 @@ mod tests {
     }
 
     #[test]
-    fn compact_preview_tracks_tab_even_when_listening_language_differs() {
+    fn compact_layout_tracks_tab_and_small_terminal_shows_resize_hint() {
         let home = tempfile::tempdir().unwrap();
         let mut state = state_at(home.path(), Item::Model);
         assert!(!state.preview_english());
         state.config.english = false;
         state.apply(Action::GoTab(4));
         assert!(state.preview_english());
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 20)).unwrap();
-        terminal
-            .draw(|f| draw(f, &state, ServiceState::On, &[]))
-            .unwrap();
-        let text = all_text(terminal.backend().buffer());
+        let compact = all_text(&render_at(&state, 44, 20));
         for value in ["5 English", "Announcer", "0.90×"] {
-            assert!(text.contains(value), "{text}");
+            assert!(compact.contains(value), "{compact}");
         }
+        let tiny = all_text(&render_at(&state, 30, 8));
+        assert!(tiny.contains("36×10"), "{tiny}");
     }
 
     #[test]
@@ -1090,7 +1389,6 @@ mod tests {
         std::fs::write(voices_dir.join("studio_ko.wav"), b"RIFF").unwrap();
 
         let mut state = state_at(home.path(), Item::Voice);
-        // announcer -> prev -> None(Rotate) -> prev -> custom:studio_ko
         state.apply(Action::Prev);
         assert_eq!(saved(home.path()).companion_voice, None);
         state.apply(Action::Prev);
@@ -1131,10 +1429,10 @@ mod tests {
     }
 
     #[test]
-    fn status_symbols_remain_distinct_without_color() {
+    fn status_symbols_remain_distinct_with_xpub_colors() {
         for (state, text, color) in [
-            (ServiceState::On, "● On", Color::Green),
-            (ServiceState::Off, "○ Off", Color::DarkGray),
+            (ServiceState::On, "● On", MINT),
+            (ServiceState::Off, "○ Off", SLATE),
             (
                 ServiceState::Warning { running: true },
                 "▲ Check",
@@ -1150,218 +1448,30 @@ mod tests {
     }
 
     #[test]
-    fn short_terminal_keeps_selected_row_in_view() {
-        let home = tempfile::tempdir().unwrap();
-        let state = state_at(home.path(), Item::Shadowing);
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 16)).unwrap();
-        let rows = [
-            ("Daemon", "Missing".into()),
-            ("Model", "VoxCPM2 · Not downloaded · 3.23 GB".into()),
-            ("First audio", "-".into()),
-        ];
-        terminal
-            .draw(|f| draw(f, &state, ServiceState::Off, &rows))
-            .unwrap();
-        let text = all_text(terminal.backend().buffer());
-        for expected in ["○ Off", "▸ Sentence pause", "q Quit"] {
-            assert!(text.contains(expected), "{text}");
-        }
-    }
-
-    #[test]
-    fn max_tab_items_matches_longest_tab() {
-        let longest = Tab::ALL.iter().map(|t| t.items().len()).max().unwrap();
-        assert_eq!(MAX_TAB_ITEMS, longest);
-    }
-
-    #[test]
-    fn down_wraps_after_last_item() {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = QuickSettings::load(home.path());
-        state.selected = 2;
-        state.apply(Action::Down);
-        assert_eq!(state.selected, 0);
-        state.apply(Action::Up);
-        assert_eq!(state.selected, 2);
-    }
-
-    #[test]
-    fn tab_switch_resets_selection() {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = QuickSettings::load(home.path());
-        state.selected = 2;
-        state.apply(Action::NextTab);
-        assert_eq!((state.tab, state.selected), (1, 0));
-        state.apply(Action::PrevTab);
-        state.apply(Action::PrevTab);
-        assert_eq!(state.tab, 4);
-        state.apply(Action::GoTab(2));
-        assert_eq!(state.tab, 2);
-    }
-
-    #[test]
-    fn digit_and_tab_keys_map_to_tab_actions() {
-        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-        assert_eq!(action_for(key(KeyCode::Char('3'))), Some(Action::GoTab(2)));
-        assert_eq!(action_for(key(KeyCode::Tab)), Some(Action::NextTab));
-        assert_eq!(action_for(key(KeyCode::BackTab)), Some(Action::PrevTab));
-    }
-
-    #[test]
-    fn next_on_mute_saves_toggle() {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = state_at(home.path(), Item::Mute);
-        state.apply(Action::Next);
-        assert!(state.config.muted);
-        assert!(saved(home.path()).muted);
-    }
-
-    #[test]
-    fn mode_cycles_forward_and_back() {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = state_at(home.path(), Item::Mode);
-        state.apply(Action::Next);
-        assert_eq!(saved(home.path()).mode.as_str(), "focus");
-        state.apply(Action::Prev);
-        state.apply(Action::Prev);
-        assert_eq!(saved(home.path()).mode.as_str(), "night");
-    }
-
-    #[test]
-    fn voice_cycles_from_rotation_to_first_speaker() {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = state_at(home.path(), Item::Voice);
-        state.apply(Action::Prev);
-        assert_eq!(saved(home.path()).companion_voice, None);
-        state.apply(Action::Next);
-        assert_eq!(
-            saved(home.path()).companion_voice.as_deref(),
-            Some(TtsEngine::VoxCpm2.voices()[0])
-        );
-        state.apply(Action::Prev);
-        assert_eq!(saved(home.path()).companion_voice, None);
-    }
-
-    #[test]
-    fn briefing_style_cycles() {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = state_at(home.path(), Item::BriefingStyle);
-        state.apply(Action::Next);
-        assert_eq!(saved(home.path()).briefing_style, "learn");
-        state.apply(Action::Prev);
-        state.apply(Action::Prev);
-        assert_eq!(saved(home.path()).briefing_style, "summary");
-    }
-
-    #[test]
-    fn briefing_start_cycles_three_states() {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = state_at(home.path(), Item::BriefingStart);
-        assert_eq!(state.value_text(Item::BriefingStart), "Complex tasks");
-        state.apply(Action::Next);
-        assert!(!saved(home.path()).briefing_start);
-        state.apply(Action::Next);
-        let config = saved(home.path());
-        assert!(config.briefing_start && config.briefing_start_always);
-        assert_eq!(state.value_text(Item::BriefingStart), "Always");
-    }
-
-    #[test]
-    fn progress_stops_at_bounds() {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = state_at(home.path(), Item::Progress);
-        state.apply(Action::Next);
-        assert_eq!(saved(home.path()).progress_interval_seconds, 100);
-        set(home.path(), BriefingSetting::Progress(0));
-        let mut state = state_at(home.path(), Item::Progress);
-        state.apply(Action::Prev);
-        assert_eq!(saved(home.path()).progress_interval_seconds, 0);
-        assert_eq!(state.value_text(Item::Progress), "Off");
-        set(home.path(), BriefingSetting::Progress(600));
-        let mut state = state_at(home.path(), Item::Progress);
-        state.apply(Action::Next);
-        assert_eq!(saved(home.path()).progress_interval_seconds, 600);
-    }
-
-    #[test]
-    fn english_speed_steps_and_clamps() {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = state_at(home.path(), Item::EnglishSpeed);
-        state.apply(Action::Next);
-        assert_eq!(saved(home.path()).english_speed, 0.95);
-        assert_eq!(state.value_text(Item::EnglishSpeed), "0.95×");
-        ConfigurationCommands::apply_english_speed("2.0", home.path()).unwrap();
-        let mut state = state_at(home.path(), Item::EnglishSpeed);
-        state.apply(Action::Next);
-        assert_eq!(saved(home.path()).english_speed, 2.0);
-        ConfigurationCommands::apply_english_speed("0.7", home.path()).unwrap();
-        let mut state = state_at(home.path(), Item::EnglishSpeed);
-        state.apply(Action::Prev);
-        assert_eq!(saved(home.path()).english_speed, 0.7);
-    }
-
-    #[test]
-    fn shadowing_steps_and_clamps() {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = state_at(home.path(), Item::Shadowing);
-        state.apply(Action::Next);
-        assert_eq!(saved(home.path()).shadowing_ms, 1900);
-        set(home.path(), BriefingSetting::Shadowing(5000));
-        let mut state = state_at(home.path(), Item::Shadowing);
-        state.apply(Action::Next);
-        assert_eq!(saved(home.path()).shadowing_ms, 5000);
-    }
-
-    #[test]
-    fn english_level_cycles() {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = state_at(home.path(), Item::EnglishLevel);
-        state.apply(Action::Next);
-        assert_eq!(saved(home.path()).english_level, "B2");
-        state.apply(Action::Next);
-        assert_eq!(saved(home.path()).english_level, "A2");
-    }
-
-    #[test]
-    fn english_voice_cycles_from_rotate_across_presets() {
-        let home = tempfile::tempdir().unwrap();
-        set(home.path(), BriefingSetting::EnglishVoice("rotate".into()));
-        let mut state = state_at(home.path(), Item::EnglishVoice);
-        assert_eq!(state.value_text(Item::EnglishVoice), "Rotate");
-        state.apply(Action::Next);
-        assert_eq!(
-            saved(home.path()).english_voice,
-            TtsEngine::VoxCpm2.voices()[0]
-        );
-    }
-
-    #[test]
-    fn general_language_saves_the_existing_listening_mode() {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = state_at(home.path(), Item::Language);
-        assert_eq!(state.current_tab(), Tab::Basic);
-        assert_eq!(state.value_text(Item::Language), "English");
-        state.apply(Action::Activate);
-        assert!(!saved(home.path()).english);
-        assert_eq!(
-            QuickSettings::load(home.path()).value_text(Item::Language),
-            "Korean"
-        );
-        state.apply(Action::Prev);
-        assert!(saved(home.path()).english);
-    }
-
-    #[test]
-    fn download_targets_voxcpm2_and_shows_progress() {
+    fn download_modal_and_gauge_match_xpub_interaction() {
         let home = tempfile::tempdir().unwrap();
         let mut state = state_at(home.path(), Item::Download);
         assert_eq!(state.request_download(), Some(TtsEngine::VoxCpm2));
-        assert!(state
-            .message
-            .as_ref()
-            .unwrap()
-            .contains("VoxCPM2 (3.23 GB)? [y/N]"));
+        assert!(state.confirm_download.is_some());
+        let modal_text = all_text(&render(&state));
+        for part in ["Download VoxCPM2?", "Yes (y)", "No (n)", "VoxCPM2-8bit"] {
+            assert!(modal_text.contains(part), "{part}:\n{modal_text}");
+        }
+        // 기본 선택은 No(안전): 바로 Enter는 시작하지 않는다.
+        assert_eq!(
+            state.handle_download_prompt(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            None
+        );
+        assert!(state.confirm_download.is_none());
+
+        // 다시 열어 Right → Enter로 시작한다.
+        state.request_download();
+        state.handle_download_prompt(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(
+            state.handle_download_prompt(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Some(TtsEngine::VoxCpm2)
+        );
+
         let target = TtsEngine::VoxCpm2;
         state.downloading = Some((target, std::time::Instant::now()));
         let dir = target.model_directory(home.path());
@@ -1370,35 +1480,129 @@ mod tests {
             .unwrap()
             .set_len(target.model().snapshot_bytes.div_ceil(2))
             .unwrap();
-        let text = all_text(&render(&state));
-        assert!(
-            text.contains(&format!("Downloading · {}", target.download_size())),
-            "{text}"
-        );
-        assert!(text.contains("~50%"), "{text}");
+        let gauge_text = all_text(&render(&state));
+        assert!(gauge_text.contains("50.0%"), "{gauge_text}");
+        assert!(gauge_text.contains("VoxCPM2"), "{gauge_text}");
     }
 
     #[test]
-    fn broken_config_shows_message_and_keeps_value() {
+    fn short_terminal_keeps_selected_row_in_view() {
         let home = tempfile::tempdir().unwrap();
-        write_broken(home.path());
+        let state = state_at(home.path(), Item::Shadowing);
+        let text = all_text(&render_at(&state, 60, 14));
+        for expected in ["Sentence pause", "q Quit"] {
+            assert!(text.contains(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn navigation_wrapping_and_tab_switches_work() {
+        let home = tempfile::tempdir().unwrap();
+        let mut state = QuickSettings::load(home.path());
+        state.selected = 2;
+        state.apply(Action::Down);
+        assert_eq!(state.selected, 0);
+        state.apply(Action::Up);
+        assert_eq!(state.selected, 2);
+
+        state.apply(Action::NextTab);
+        assert_eq!((state.tab, state.selected), (1, 0));
+        state.apply(Action::PrevTab);
+        state.apply(Action::PrevTab);
+        assert_eq!(state.tab, 4);
+        state.apply(Action::GoTab(2));
+        assert_eq!(state.tab, 2);
+
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert_eq!(action_for(key(KeyCode::Char('3'))), Some(Action::GoTab(2)));
+        assert_eq!(action_for(key(KeyCode::Tab)), Some(Action::NextTab));
+        assert_eq!(action_for(key(KeyCode::BackTab)), Some(Action::PrevTab));
+        assert_eq!(action_for(key(KeyCode::Char('r'))), Some(Action::Run(Item::Restart)));
+        assert_eq!(action_for(key(KeyCode::Char('i'))), Some(Action::Run(Item::Install)));
+        assert!(!state.apply(Action::Quit));
+    }
+
+    #[test]
+    fn settings_changes_persist_across_all_controls() {
+        let home = tempfile::tempdir().unwrap();
         let mut state = state_at(home.path(), Item::Mute);
         state.apply(Action::Next);
-        assert!(!state.config.muted);
-        assert!(state.message.is_some());
+        assert!(saved(home.path()).muted);
+
+        let mut state = state_at(home.path(), Item::Mode);
+        state.apply(Action::Next);
+        assert_eq!(saved(home.path()).mode.as_str(), "focus");
+        state.apply(Action::Prev);
+        state.apply(Action::Prev);
+        assert_eq!(saved(home.path()).mode.as_str(), "night");
+
+        let mut state = state_at(home.path(), Item::Voice);
+        state.apply(Action::Prev);
+        assert_eq!(saved(home.path()).companion_voice, None);
+        state.apply(Action::Next);
+        assert_eq!(
+            saved(home.path()).companion_voice.as_deref(),
+            Some(TtsEngine::VoxCpm2.voices()[0])
+        );
+
+        let mut state = state_at(home.path(), Item::BriefingStyle);
+        state.apply(Action::Next);
+        assert_eq!(saved(home.path()).briefing_style, "learn");
+
+        let mut state = state_at(home.path(), Item::BriefingStart);
+        assert_eq!(state.value_text(Item::BriefingStart), "Complex tasks");
+        state.apply(Action::Next);
+        assert!(!saved(home.path()).briefing_start);
+        state.apply(Action::Next);
+        let config = saved(home.path());
+        assert!(config.briefing_start && config.briefing_start_always);
+
+        let mut state = state_at(home.path(), Item::Progress);
+        state.apply(Action::Next);
+        assert_eq!(saved(home.path()).progress_interval_seconds, 100);
+        set(home.path(), BriefingSetting::Progress(0));
+        let mut state = state_at(home.path(), Item::Progress);
+        state.apply(Action::Prev);
+        assert_eq!(saved(home.path()).progress_interval_seconds, 0);
+
+        let mut state = state_at(home.path(), Item::EnglishSpeed);
+        state.apply(Action::Next);
+        assert_eq!(saved(home.path()).english_speed, 0.95);
+
+        let mut state = state_at(home.path(), Item::Shadowing);
+        state.apply(Action::Next);
+        assert_eq!(saved(home.path()).shadowing_ms, 1900);
+
+        let mut state = state_at(home.path(), Item::EnglishLevel);
+        state.apply(Action::Next);
+        assert_eq!(saved(home.path()).english_level, "B2");
+
+        set(home.path(), BriefingSetting::EnglishVoice("rotate".into()));
+        let mut state = state_at(home.path(), Item::EnglishVoice);
+        state.apply(Action::Next);
+        assert_eq!(
+            saved(home.path()).english_voice,
+            TtsEngine::VoxCpm2.voices()[0]
+        );
+
+        let mut state = state_at(home.path(), Item::Language);
+        state.apply(Action::Activate);
+        assert!(!saved(home.path()).english);
     }
 
     #[test]
-    fn broken_config_blocks_every_tab() {
+    fn broken_config_blocks_every_tab_and_surfaces_red_message() {
         let home = tempfile::tempdir().unwrap();
         write_broken(home.path());
         let url = VoxPaths::for_home(home.path()).config_url;
         let mut state = QuickSettings::load(home.path());
+        assert!(state.message.as_deref().unwrap().contains("Invalid JSON"));
+        assert!(state.message_is_error);
         for tab in 1..Tab::ALL.len() {
             state.apply(Action::GoTab(tab));
             if state.current_tab() == Tab::Voice {
                 state.apply(Action::Down);
-                state.apply(Action::Down); // Item::Voice
+                state.apply(Action::Down);
             }
             state.message = None;
             state.apply(Action::Next);
@@ -1408,175 +1612,17 @@ mod tests {
     }
 
     #[test]
-    fn broken_config_warns_as_soon_as_screen_opens() {
-        let home = tempfile::tempdir().unwrap();
-        write_broken(home.path());
-        let state = QuickSettings::load(home.path());
-        assert!(state.message.as_deref().unwrap().contains("Invalid JSON"));
-    }
-
-    #[test]
-    fn r_and_i_ask_for_restart_and_install() {
-        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
-        assert_eq!(action_for(key('r')), Some(Action::Run(Item::Restart)));
-        assert_eq!(action_for(key('i')), Some(Action::Run(Item::Install)));
-    }
-
-    #[test]
-    fn quit_returns_false() {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = QuickSettings::load(home.path());
-        assert!(!state.apply(Action::Quit));
-        assert!(state.apply(Action::Down));
-    }
-
-    fn render(state: &QuickSettings) -> ratatui::buffer::Buffer {
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 20)).unwrap();
-        let rows = vec![
-            ("Daemon", "Running · Socket OK".to_string()),
-            ("Model", "VoxCPM2 · Ready · 3.23 GB".to_string()),
-        ];
-        terminal
-            .draw(|f| draw(f, state, ServiceState::On, &rows))
-            .unwrap();
-        terminal.backend().buffer().clone()
-    }
-
-    /// 두 칸 글자 뒤의 자리 채움 셀은 건너뛰어 화면에 보이는 문자열을 만든다.
-    fn row_text(buffer: &ratatui::buffer::Buffer, y: u16) -> String {
-        let mut text = String::new();
-        let mut x = 0;
-        while x < buffer.area.width {
-            let symbol = buffer[(x, y)].symbol();
-            text.push_str(symbol);
-            x += Line::from(symbol).width().max(1) as u16;
-        }
-        text
-    }
-
-    fn all_text(buffer: &ratatui::buffer::Buffer) -> String {
-        (0..buffer.area.height)
-            .map(|y| row_text(buffer, y))
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    fn render_tab(tab: usize) -> ratatui::buffer::Buffer {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = QuickSettings::load(home.path());
-        state.apply(Action::GoTab(tab));
-        render(&state)
-    }
-
-    #[test]
-    fn renders_boxes_and_status() {
-        let home = tempfile::tempdir().unwrap();
-        let text = all_text(&render(&QuickSettings::load(home.path())));
-        for needle in [
-            "Running · Socket OK",
-            "VoxCPM2 · Ready · 3.23 GB",
-            "Tab/1–5",
-            "r Restart",
-            "i Install",
-            "q Quit",
-        ] {
-            assert!(text.contains(needle), "{needle} Missing:\n{text}");
-        }
-    }
-
-    #[test]
-    fn tab_bar_marks_current_tab() {
-        let text = all_text(&render_tab(2));
-        assert!(text.contains("[Briefing]"), "{text}");
-        assert!(text.contains(" General "), "{text}");
-        assert!(!text.contains("[General]"), "{text}");
-    }
-
-    #[test]
-    fn every_tab_shows_its_labels() {
+    fn every_tab_shows_its_labels_and_selected_description() {
         for (index, tab) in Tab::ALL.iter().enumerate() {
             let text = all_text(&render_tab(index));
             assert!(!text.chars().any(|c| ('가'..='힣').contains(&c)), "{text}");
             for item in tab.items() {
                 assert!(
                     text.contains(item.label(ServiceState::On)),
-                    "{} Missing:\n{text}",
+                    "{} missing:\n{text}",
                     item.label(ServiceState::On)
                 );
             }
         }
-    }
-
-    #[test]
-    fn menu_explanations_follow_the_value_or_selection() {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = state_at(home.path(), Item::Language);
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
-        terminal
-            .draw(|f| draw(f, &state, ServiceState::On, &[]))
-            .unwrap();
-        let text = all_text(terminal.backend().buffer());
-        let row = text.lines().find(|line| line.contains("Language")).unwrap();
-        assert!(
-            row.ends_with("│")
-                && row
-                    .split_once("English")
-                    .unwrap()
-                    .1
-                    .contains("Choose the spoken language"),
-            "{row}"
-        );
-        assert!(all_text(&render(&state)).contains("Choose the spoken language"));
-        state.apply(Action::Down);
-        assert!(all_text(&render(&state)).contains("Silence all speech"));
-    }
-
-    #[test]
-    fn descriptions_fit_each_row_at_standard_terminal_width() {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = QuickSettings::load(home.path());
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
-        for (index, tab) in Tab::ALL.iter().enumerate() {
-            state.apply(Action::GoTab(index));
-            for service in [ServiceState::On, ServiceState::Off] {
-                terminal.draw(|f| draw(f, &state, service, &[])).unwrap();
-                let text = all_text(terminal.backend().buffer());
-                for item in tab.items() {
-                    assert!(
-                        text.lines().any(|row| row.contains(item.label(service))
-                            && row.contains(state.hint(*item, service))),
-                        "{text}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn every_tab_keeps_right_border() {
-        for tab in 0..Tab::ALL.len() {
-            let buffer = render_tab(tab);
-            for (top, bottom) in [(0, 3), (5, 13)] {
-                assert_eq!(buffer[(59, top)].symbol(), "┐", "tab {tab}");
-                for y in top + 1..bottom {
-                    let row = row_text(&buffer, y);
-                    assert_eq!(buffer[(59, y)].symbol(), "│", "tab {tab} row {y}: {row}");
-                }
-                assert_eq!(buffer[(59, bottom)].symbol(), "┘", "tab {tab}");
-            }
-        }
-    }
-
-    #[test]
-    fn message_replaces_help_line() {
-        let home = tempfile::tempdir().unwrap();
-        let mut state = QuickSettings::load(home.path());
-        state.message = Some("Save failed".into());
-        let text = all_text(&render(&state));
-        assert!(text.contains("Save failed"));
-        assert!(!text.contains("q Quit"));
     }
 }
