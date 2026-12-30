@@ -179,7 +179,7 @@ cargo build --release
 
 GitHub Actions runs workspace tests and Clippy with `--locked` on `macos-15`, builds the `vox` executable for `aarch64-apple-darwin`, and verifies its architecture. A tag push matching `v*` also checks that `vox help` reports the tagged version, then publishes `vox-<tag>-arm64.tar.gz` and its SHA-256 checksum to GitHub Releases.
 
-`VoxVersion::CURRENT` reads `0.17.0` from the workspace through `CARGO_PKG_VERSION`. The release tag for this version is `v0.17.0`. The `sparktype/tap/vox` formula installs the prebuilt executable and declares `uv` as a dependency. Users finish setup with `vox init` and then `vox install`.
+`VoxVersion::CURRENT` reads `0.18.0` from the workspace through `CARGO_PKG_VERSION`. The release tag for this version is `v0.18.0`. The `sparktype/tap/vox` formula installs the prebuilt executable and declares `uv` as a dependency. Users finish setup with `vox init` and then `vox install`.
 
 Inspect the release binary with `file target/aarch64-apple-darwin/release/vox`. Worker tests run without a model: `VOX_WORKER_FAKE=1` makes `worker.py` emit deterministic sine chunks (ready immediately). End-to-end synthesis needs a real `vox init` on an Apple Silicon Mac. `VOX_TEST_MODEL_DIR` belonged to the removed Candle smoke test.
 
