@@ -11,7 +11,7 @@ vox is a macOS 14+ Apple Silicon TTS service delivered as one Rust executable pl
    - **`install`**: explicit non-empty `hosts`, optional `repair` (default `true`);
    - **`status`**: optional `session`, read-only diagnostics;
    - **`replay`**: required `session` and optional `count` (1–10), scoped to played companion briefings;
-4. synthesize locally through `MlxBackend` over newline-delimited JSON. The worker streams native 48 kHz VoxCPM2 audio chunks for playback with `cpal`, with spoken-script normalization, 120-char chunking, 0.35s default inter-sentence silence, reference-audio Controllable Cloning, and same-utterance self-anchoring.
+4. synthesize locally through `MlxBackend` over newline-delimited JSON. The worker streams native 48 kHz VoxCPM2 audio chunks for playback with `cpal`, with spoken-script normalization, 120-char chunking, 0.35s default inter-sentence silence, reference-audio Controllable Cloning, and one stored base voice per preset so every utterance keeps the same speaker.
 5. expose diagnostics through `vox status` and `vox doctor` (`last-error.json`, `latency.jsonl`).
 
 The coding agent owns summarization and selects spoken text and voice/emotion/tone/speed parameters.
