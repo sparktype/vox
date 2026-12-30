@@ -6,7 +6,6 @@ use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,7 +16,6 @@ use vox_core::{PcmBuffer, TtsBackend, TtsBackendError};
 
 /// 문장 사이 기본 무음(0.35초 — VoxCPM2 0.3~0.5초 권장 범위).
 const INTER_SENTENCE_SILENCE_SECONDS: f64 = 0.35;
-static ANCHOR_COUNTER: AtomicU64 = AtomicU64::new(1);
 /// 연속 실패가 이만큼 쌓이면 백오프에 들어간다.
 const MAX_CONSECUTIVE_FAILURES: u32 = 2;
 const BACKOFF: Duration = Duration::from_secs(60);
@@ -482,9 +480,11 @@ impl TtsBackend for MlxBackend {
             return Ok(());
         }
 
-        // 명시적 참조 음성이 없고 다문장일 때, 같은 발화의 첫 문장 음색을 2번째 문장부터 고정 앵커로 쓴다.
-        let anchor_id = (options.reference_audio.is_none() && sentences.len() > 1)
-            .then(|| format!("u{}", ANCHOR_COUNTER.fetch_add(1, Ordering::Relaxed)));
+        // 참조 음성이 없으면 워커가 이 설명으로 만든 기준 음색을 모든 발화에 쓴다(발화마다 목소리가 바뀌지 않게).
+        let voice_prompt = options
+            .reference_audio
+            .is_none()
+            .then(|| TtsEngine::preset(voice).design_prompt);
         let ref_audio = options
             .reference_audio
             .map(|path| path.to_string_lossy().to_string());
@@ -521,8 +521,8 @@ impl TtsBackend for MlxBackend {
                 if let Some(ref_path) = &ref_audio {
                     request["ref_audio"] = json!(ref_path);
                 }
-                if let Some(anchor) = &anchor_id {
-                    request["anchor_id"] = json!(anchor);
+                if let Some(prompt) = voice_prompt {
+                    request["voice_prompt"] = json!(prompt);
                 }
                 let outcome = self.run(worker, &request, id, !starts_sentence, &mut emitted, sink);
                 match outcome {
@@ -956,7 +956,7 @@ while True:
     }
 
     #[test]
-    fn passes_voxcpm2_options_anchor_and_normalized_text_through() {
+    fn passes_voxcpm2_options_voice_prompt_and_normalized_text_through() {
         let dir0 = std::env::temp_dir().join(format!("vox-mlx-req-{}.log", std::process::id()));
         let _ = std::fs::remove_file(&dir0);
         let (b, _d) = backend("req", "normal", &[("REQ_LOG", &dir0)]);
@@ -982,8 +982,10 @@ while True:
         assert_eq!(requests[0]["instruct"], "warm studio voice");
         assert_eq!(requests[0]["cfg_value"], 2.3);
         assert_eq!(requests[0]["inference_timesteps"], 12);
-        assert!(requests[0]["anchor_id"].is_string());
-        assert_eq!(requests[0]["anchor_id"], requests[1]["anchor_id"]);
+        // 문장도 발화도 같은 기준 음색을 쓰도록 목소리 설명을 그대로 보낸다.
+        let prompt = TtsEngine::preset("F1").design_prompt;
+        assert_eq!(requests[0]["voice_prompt"], prompt);
+        assert_eq!(requests[1]["voice_prompt"], prompt);
         assert!(requests[0].get("ref_audio").is_none());
     }
 
@@ -1022,7 +1024,7 @@ while True:
             assert_eq!(req["engine"], "voxcpm2");
             assert_eq!(req["voice"], "custom:announcer");
             assert_eq!(req["ref_audio"], ref_wav.to_string_lossy().as_ref());
-            assert!(req.get("anchor_id").is_none());
+            assert!(req.get("voice_prompt").is_none());
         }
     }
 

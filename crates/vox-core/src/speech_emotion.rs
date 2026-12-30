@@ -226,10 +226,9 @@ impl EmotionProsody {
     }
 
     /// VoxCPM2 전용 `(instruct)text` 제어 프롬프트를 생성한다.
-    /// - `voice_prompt`가 `Some`이면 Voice Design 모드(화자 정체성 + 감정/속도/어조).
-    /// - `voice_prompt`가 `None`이면 Controllable Cloning 모드(참조 음성이 음색을 담당하고, 프롬프트는 감정/속도/어조만 제어).
+    /// 음색은 참조 음성이나 워커의 기준 음색이 맡는다. 화자 묘사를 여기 넣으면 발화마다 목소리가 새로 뽑힌다.
+    /// `EmotionMode::Dry`는 감정·어조를 빼고 속삭임·속도만 남긴다(비면 지시 없이 읽는다).
     pub fn build_voxcpm2_instruct(
-        voice_prompt: Option<&str>,
         emotion: SpeechEmotion,
         emotion_mode: EmotionMode,
         tone: Option<&str>,
@@ -237,17 +236,13 @@ impl EmotionProsody {
         whisper: bool,
     ) -> String {
         let mut parts: Vec<String> = Vec::new();
-        if let Some(persona) = voice_prompt.map(str::trim).filter(|s| !s.is_empty()) {
-            parts.push(persona.to_string());
-        }
         if whisper {
             parts.push("speaking in a very soft, gentle, quiet whisper".to_string());
         }
 
-        let emotion_cue = if emotion_mode == EmotionMode::Calm && emotion != SpeechEmotion::Urgent {
-            "in a calm, steady, clear, and composed broadcast tone"
-        } else {
-            match emotion {
+        let expressive = emotion_mode == EmotionMode::Expressive;
+        if expressive {
+            let emotion_cue = match emotion {
                 SpeechEmotion::Neutral => "in a natural, clear, balanced studio tone",
                 SpeechEmotion::Warm => "in a warm, gentle, friendly tone with a subtle smile",
                 SpeechEmotion::Focused => "in a focused, crisp, steady, and articulate tone",
@@ -266,12 +261,11 @@ impl EmotionProsody {
                     "in an urgent, clear, firm tone that commands immediate attention"
                 }
                 SpeechEmotion::Curious => "with a bright, intrigued, and curious inflection",
+            };
+            parts.push(emotion_cue.to_string());
+            if !whisper {
+                parts.push("with rich, vivid emotional expression".to_string());
             }
-        };
-        parts.push(emotion_cue.to_string());
-
-        if emotion_mode == EmotionMode::Expressive && !whisper {
-            parts.push("with rich, vivid emotional expression".to_string());
         }
 
         if speed <= 0.80 {
@@ -284,7 +278,7 @@ impl EmotionProsody {
             parts.push("speaking slightly faster and crisply".to_string());
         }
 
-        if let Some(custom_tone) = tone.and_then(Self::sanitize_tone) {
+        if let Some(custom_tone) = tone.filter(|_| expressive).and_then(Self::sanitize_tone) {
             parts.push(custom_tone);
         }
 
@@ -441,35 +435,27 @@ mod tests {
     }
 
     #[test]
-    fn build_voxcpm2_instruct_supports_voice_design_cloning_modes_and_speed_tiers() {
-        let design = EmotionProsody::build_voxcpm2_instruct(
-            Some("A calm female announcer"),
-            SpeechEmotion::Warm,
+    fn build_voxcpm2_instruct_is_rich_or_dry_and_never_describes_the_speaker() {
+        let build = |mode, tone, speed, whisper| {
+            EmotionProsody::build_voxcpm2_instruct(SpeechEmotion::Warm, mode, tone, speed, whisper)
+        };
+        let rich = build(
             EmotionMode::Expressive,
             Some("like a podcast (host)"),
             0.85,
             false,
         );
-        assert!(design.contains("A calm female announcer"), "{design}");
-        assert!(design.contains("warm, gentle, friendly"), "{design}");
-        assert!(design.contains("vivid emotional expression"), "{design}");
-        assert!(design.contains("slightly slowly"), "{design}");
-        assert!(design.contains("like a podcast host"), "{design}");
-        assert!(!design.contains('(') && !design.contains(')'), "{design}");
+        assert!(rich.contains("warm, gentle, friendly"), "{rich}");
+        assert!(rich.contains("vivid emotional expression"), "{rich}");
+        assert!(rich.contains("slightly slowly"), "{rich}");
+        assert!(rich.contains("like a podcast host"), "{rich}");
+        assert!(!rich.contains('(') && !rich.contains(')'), "{rich}");
 
-        // Controllable Cloning 모드(voice_prompt = None)는 화자 묘사 없이 감정/속도만 제어한다.
-        let cloning = EmotionProsody::build_voxcpm2_instruct(
-            None,
-            SpeechEmotion::Excited,
-            EmotionMode::Calm,
-            None,
-            1.30,
-            true,
-        );
-        assert!(cloning.contains("quiet whisper"), "{cloning}");
-        assert!(cloning.contains("composed broadcast tone"), "{cloning}");
-        assert!(cloning.contains("fast pace"), "{cloning}");
-        assert!(!cloning.contains("energetic"), "{cloning}");
+        assert_eq!(build(EmotionMode::Dry, Some("excited"), 1.0, false), "");
+        let dry = build(EmotionMode::Dry, Some("excited"), 1.30, true);
+        assert!(dry.contains("quiet whisper"), "{dry}");
+        assert!(dry.contains("fast pace"), "{dry}");
+        assert!(!dry.contains("warm") && !dry.contains("excited"), "{dry}");
     }
 
     #[test]

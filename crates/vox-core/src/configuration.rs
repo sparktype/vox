@@ -41,43 +41,36 @@ impl VoxMode {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EmotionMode {
-    /// 에이전트가 전달한 감정·어조를 자연스럽게 반영한다.
+    /// 풍부하게: 에이전트가 전달한 감정·어조를 살린다. 옛 설정 `dynamic`도 여기로 읽는다.
     #[default]
-    Dynamic,
-    /// 감정과 억양의 대비를 한층 풍부하게 표현한다(CFG 2.3).
+    #[serde(alias = "dynamic")]
     Expressive,
-    /// 장시간 청취에 편한 차분한 아나운서 톤을 유지한다(결정 요청 제외).
-    Calm,
+    /// 건조하게: 감정·어조 지시를 빼고 담담하게 읽는다. 옛 설정 `calm`도 여기로 읽는다.
+    #[serde(alias = "calm")]
+    Dry,
 }
 
 impl EmotionMode {
-    pub const ALL: [EmotionMode; 3] = [
-        EmotionMode::Dynamic,
-        EmotionMode::Expressive,
-        EmotionMode::Calm,
-    ];
+    pub const ALL: [EmotionMode; 2] = [EmotionMode::Expressive, EmotionMode::Dry];
 
     pub fn as_str(self) -> &'static str {
         match self {
-            EmotionMode::Dynamic => "dynamic",
             EmotionMode::Expressive => "expressive",
-            EmotionMode::Calm => "calm",
+            EmotionMode::Dry => "dry",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            EmotionMode::Dynamic => "Dynamic",
-            EmotionMode::Expressive => "Expressive",
-            EmotionMode::Calm => "Calm",
+            EmotionMode::Expressive => "Rich",
+            EmotionMode::Dry => "Dry",
         }
     }
 
     pub fn cfg_value(self) -> f64 {
         match self {
-            EmotionMode::Dynamic => 2.0,
             EmotionMode::Expressive => 2.3,
-            EmotionMode::Calm => 1.8,
+            EmotionMode::Dry => 2.0,
         }
     }
 }
@@ -311,7 +304,7 @@ impl Default for VoxConfiguration {
             english_speed: default_english_speed(),
             speech_speed: default_speech_speed(),
             english_voice: default_english_voice(),
-            emotion_mode: EmotionMode::Dynamic,
+            emotion_mode: EmotionMode::Expressive,
             reference_audio: None,
             synthesis_steps: default_synthesis_steps(),
             prosody_punctuation: true,
@@ -756,7 +749,7 @@ mod tests {
         let config = VoxConfiguration::load(&path);
         assert_eq!(config.companion_voice.as_deref(), Some("custom:anchor_ko"));
         assert_eq!(config.english_voice, "custom:my_voice");
-        assert_eq!(config.emotion_mode, EmotionMode::Calm);
+        assert_eq!(config.emotion_mode, EmotionMode::Dry);
 
         std::fs::write(&path, r#"{"companionVoice":"X9"}"#).unwrap();
         let config = VoxConfiguration::load(&path);
@@ -770,7 +763,9 @@ mod tests {
             assert_eq!(defaults.english_voice, "announcer");
             assert_eq!(defaults.english_speed, 0.9);
             assert_eq!(defaults.speech_speed, 1.0);
-            assert_eq!(defaults.emotion_mode, EmotionMode::Dynamic);
+            assert_eq!(defaults.emotion_mode, EmotionMode::Expressive);
+            let legacy: EmotionMode = serde_json::from_str(r#""dynamic""#).unwrap();
+            assert_eq!(legacy, EmotionMode::Expressive);
         }
     }
 
@@ -779,8 +774,8 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let apply = |setting| ConfigurationCommands::apply_briefing(setting, home.path()).unwrap();
         assert_eq!(
-            apply(BriefingSetting::EmotionMode(EmotionMode::Expressive)).emotion_mode,
-            EmotionMode::Expressive
+            apply(BriefingSetting::EmotionMode(EmotionMode::Dry)).emotion_mode,
+            EmotionMode::Dry
         );
         assert_eq!(
             apply(BriefingSetting::SynthesisSteps(15)).synthesis_steps,

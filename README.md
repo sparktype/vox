@@ -123,12 +123,12 @@ Both Korean and English (including mixed Korean/English technical terms) use **V
 
 | Model | Download size | What to expect |
 | --- | ---: | --- |
-| **VoxCPM2** | 3.23 GB | Single 48 kHz streaming model for Korean, English, and mixed speech. Includes 8 built-in voice presets, 10 emotions + 3 emotion modes (`Dynamic`, `Expressive`, `Calm`), and Controllable Cloning from your own reference clips. |
+| **VoxCPM2** | 3.23 GB | Single 48 kHz streaming model for Korean, English, and mixed speech. Includes 8 built-in voice presets, 10 emotions + 2 emotion styles (`Rich`, `Dry`), and Controllable Cloning from your own reference clips. |
 
 1. Open **System** (`5`) and select **Voice model**, press `Enter`, then `y` to confirm. **Ready** means the files are already installed.
 2. Watch the size, estimated progress, and elapsed time at the bottom. You can browse other sections while the download runs. The daemon restarts by itself when the model is ready.
 3. Open **Voice** (`2`) and choose a built-in speaker (`Announcer`, `Warm Female`, `Bright Female`, `Calm Female`, `Male Announcer`, `Warm Male`, `Crisp Male`, `Deep Male`) or drop a ~30-second clean clip into `~/.vox/voices/` (`.wav`, `.flac`, `.mp3`, `.m4a`) to select `Custom: <name>` for Controllable Cloning.
-4. Adjust **Emotion style** (`Dynamic`, `Expressive`, or `Calm`), **Speech speed**, and **Diffusion quality** (`Fast (6)`, `Balanced (10)`, `High (15)`), then press `p` to preview live.
+4. Adjust **Emotion style** (`Rich` or `Dry`), **Speech speed**, and **Diffusion quality** (`Fast (6)`, `Balanced (10)`, `High (15)`), then press `p` to preview live.
 
 **For listening practice**, set **General → Language** to **English**. In **English**, try **English speed** at `0.90`, **English level** at `B1`, and **Repeat sentences** on. Increase **Sentence pause** to leave time to speak along. **Korean translation** plays the translation after the English text when the agent supplies one.
 

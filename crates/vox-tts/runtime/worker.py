@@ -2,6 +2,7 @@
 # 로컬 TTS 추론 워커: VoxCPM2 (mlx-audio, 48kHz 네이티브 스트리밍, 줄 단위 JSON 프로토콜 v2).
 import base64
 import collections
+import hashlib
 import json
 import math
 import os
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 VOXCPM2_RATE = 48000
 PROTOCOL = 2
@@ -19,7 +21,16 @@ STREAM_CHUNK_PATCHES = 4
 MIN_ANCHOR_PATCHES = 6
 MAX_ANCHOR_PATCHES = 36
 MAX_REF_CACHE = 8
-MAX_ANCHOR_CACHE = 4
+MAX_ANCHOR_CACHE = 20  # 프리셋 8종 × 한국어·영어 + 여유
+VOICE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voices")
+# 프리셋의 기준 음색을 만드는 고정 시드와 문장. 바꾸면 모든 프리셋의 목소리가 달라진다.
+VOICE_SEED = 7
+VOICE_TEXT = {
+    "korean": "안녕하세요. 오늘 작업한 내용을 차분하게 정리해서 알려 드리겠습니다. "
+    "바뀐 점을 먼저 말씀드리고, 이어서 확인하실 부분을 안내해 드릴게요.",
+    "english": "Hello there. Let me walk you through what we finished today. "
+    "I will start with what changed, and then point out what you should check.",
+}
 
 # stdout은 프로토콜 전용으로 복제해 두고, 라이브러리 출력(파이썬·C 모두)은 stderr로 돌린다.
 _OUT = os.fdopen(os.dup(1), "w", buffering=1, encoding="utf-8")
@@ -124,13 +135,52 @@ def make_voxcpm2(model_dir):
     def store_anchor(anchor_id, patches):
         if not anchor_id or len(patches) < MIN_ANCHOR_PATCHES:
             return
-        trimmed = patches[:MAX_ANCHOR_PATCHES]
+        # 기준 음색은 VOICE_TEXT와 짝이 맞아야 하므로 자르지 않는다.
+        limit = None if anchor_id.startswith("voice:") else MAX_ANCHOR_PATCHES
+        trimmed = patches[:limit]
         feat = mx.concatenate(trimmed, axis=1).squeeze(0)
         mx.eval(feat)
         anchor_cache[anchor_id] = feat
         anchor_cache.move_to_end(anchor_id)
         while len(anchor_cache) > MAX_ANCHOR_CACHE:
             anchor_cache.popitem(last=False)
+
+    def voice_file(anchor_id):
+        key = f"{os.path.basename(model_dir)}|{VOICE_SEED}|{VOICE_TEXT}|{anchor_id}"
+        name = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+        return os.path.join(VOICE_DIR, f"{name}.safetensors")
+
+    def ensure_voice(voice_prompt, lang, is_cancelled):
+        """프리셋의 기준 음색을 준비하고 그 앵커 id를 돌려준다.
+
+        설명만으로는 음색이 매번 새로 뽑힌다. 처음 한 번 만들어 파일로 남기고 모든 발화가 쓴다.
+        """
+        anchor_id = f"voice:{lang}:{voice_prompt}"
+        if anchor_id in anchor_cache:
+            return anchor_id
+        path = voice_file(anchor_id)
+        try:
+            if os.path.isfile(path):
+                anchor_cache[anchor_id] = mx.load(path)["voice"]
+                return anchor_id
+        except Exception as e:  # noqa: BLE001
+            print(f"기준 음색을 다시 만듭니다: {e!r}", file=sys.stderr)
+        base = {
+            "text": VOICE_TEXT[lang],
+            "instruct": voice_prompt,
+            "anchor_id": anchor_id,
+        }
+        for _ in chunks(base, is_cancelled):
+            pass
+        if anchor_id in anchor_cache:
+            try:
+                os.makedirs(VOICE_DIR, exist_ok=True)
+                partial = path.replace(".safetensors", ".tmp.safetensors")
+                mx.save_safetensors(partial, {"voice": anchor_cache[anchor_id]})
+                os.replace(partial, path)
+            except Exception as e:  # noqa: BLE001
+                print(f"기준 음색을 저장하지 못했습니다: {e!r}", file=sys.stderr)
+        return anchor_id
 
     def chunks(req, is_cancelled):
         text = req["text"]
@@ -140,6 +190,19 @@ def make_voxcpm2(model_dir):
             instruct = instruct.replace("(", " ").replace(")", " ").strip()
         ref_audio = req.get("ref_audio")
         anchor_id = req.get("anchor_id")
+        voice_prompt = req.get("voice_prompt")
+        spoken_before = None
+        if voice_prompt and not ref_audio:
+            lang = "english" if req.get("lang") == "english" else "korean"
+            anchor_id = ensure_voice(voice_prompt, lang, is_cancelled)
+            if is_cancelled():
+                return
+            # 지시가 없으면 기준 음색에 이어 말해 목소리를 가장 고르게 한다.
+            # 이어 말하면 모델이 감정·속도 지시를 무시하므로, 지시가 있으면 음색만 참조한다.
+            if anchor_id in anchor_cache and not instruct:
+                spoken_before = VOICE_TEXT[lang]
+        # 같은 노이즈에서 시작해야 발화 사이 음색 차이가 줄어든다.
+        mx.random.seed(VOICE_SEED)
         cfg_value = float(req.get("cfg_value") or 2.0)
         cfg_value = max(1.0, min(3.5, cfg_value))
         inference_timesteps = int(req.get("inference_timesteps") or 10)
@@ -162,6 +225,8 @@ def make_voxcpm2(model_dir):
 
         # 제어 지시는 텍스트 앞 (지시문) 형식으로 붙인다.
         prompt_text = f"({instruct}){text}" if instruct else text
+        if spoken_before:
+            prompt_text = f"{spoken_before} {text}"
         text_ids = model._tokenize(prompt_text)
         text_token = mx.array(text_ids + [model.audio_start_token], dtype=mx.int32)
         text_length = text_token.shape[0]
@@ -190,6 +255,15 @@ def make_voxcpm2(model_dir):
                 audio_mask = mx.concatenate(
                     [ref_a_mask, mx.zeros(text_length, dtype=mx.float32)]
                 )
+                if spoken_before:
+                    count = ref_feat.shape[0]
+                    zeros = mx.zeros(count, dtype=mx.float32)
+                    text_token = mx.concatenate(
+                        [text_token, mx.zeros(count, dtype=mx.int32)]
+                    )
+                    audio_feat = mx.concatenate([audio_feat, ref_feat], axis=0)
+                    text_mask = mx.concatenate([text_mask, zeros])
+                    audio_mask = mx.concatenate([audio_mask, zeros + 1])
             else:
                 audio_feat = mx.zeros((text_length, patch_size, latent_dim))
                 text_mask = mx.ones(text_length, dtype=mx.float32)
@@ -353,8 +427,6 @@ def serve(model_dir):
 
     try:
         if os.environ.get("VOX_WORKER_FAKE") == "1":
-            import time
-
             time.sleep(float(os.environ.get("VOX_WORKER_FAKE_LOAD_SECONDS", "0")))
             chunks, rate, model = fake_chunks, VOXCPM2_RATE, "fake"
         else:
@@ -400,8 +472,6 @@ def serve(model_dir):
                     }
                 )
                 if chunks is fake_chunks:
-                    import time
-
                     time.sleep(0.02)
             with lock:
                 was_cancelled = was_cancelled or rid in cancelled

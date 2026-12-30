@@ -228,7 +228,7 @@ impl Item {
             Item::Progress => "Minimum interval between progress updates",
             Item::Download => "VoxCPM2, 48kHz Korean and English. Enter sets it up",
             Item::Voice => "Preset or custom clip in ~/.vox/voices/",
-            Item::EmotionMode => "Dynamic (agent), Expressive, or Calm announcer",
+            Item::EmotionMode => "Rich (follows the agent's emotion) or Dry (plain, most even)",
             Item::SpeechSpeed => "Korean and default speaking speed (0.70x–2.00x)",
             Item::Quality => "CFM diffusion steps — higher steps improve clarity",
             Item::EnglishVoice => "Preset or custom clip in ~/.vox/voices/",
@@ -984,9 +984,8 @@ impl QuickSettings {
                 EmotionMode::ALL
                     .iter()
                     .zip([
-                        "Follows the agent's emotion",
-                        "Richer contrast and intonation",
-                        "Steady announcer for long listening",
+                        "Follows the agent's emotion with lively intonation",
+                        "Plain reading without emotion, most even voice",
                     ])
                     .map(|(mode, note)| {
                         brief(mode.label(), note, BriefingSetting::EmotionMode(*mode))
@@ -2207,11 +2206,9 @@ mod tests {
     fn emotion_mode_speech_speed_quality_and_night_whisper_cycle_and_save() {
         let home = tempfile::tempdir().unwrap();
         let mut state = state_at(home.path(), Item::EmotionMode);
-        assert_eq!(state.value_text(Item::EmotionMode), "Dynamic");
+        assert_eq!(state.value_text(Item::EmotionMode), "Rich");
         state.apply(Action::Next);
-        assert_eq!(saved(home.path()).emotion_mode, EmotionMode::Expressive);
-        state.apply(Action::Next);
-        assert_eq!(saved(home.path()).emotion_mode, EmotionMode::Calm);
+        assert_eq!(saved(home.path()).emotion_mode, EmotionMode::Dry);
 
         let mut state = state_at(home.path(), Item::SpeechSpeed);
         state.apply(Action::Next);

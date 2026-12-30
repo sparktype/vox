@@ -10,7 +10,7 @@ use crate::speech_lane::SpeechLane;
 use crate::speech_queue::{QueueDecision, SpeechQueue};
 use crate::speech_request::SpeechRequest;
 use crate::tts_backend::{PcmBuffer, SynthesisOptions, TtsBackend};
-use crate::tts_engine::{resolve_reference_audio, TtsEngine};
+use crate::tts_engine::resolve_reference_audio;
 use crate::unix_socket::{is_recoverable_accept_error, UnixSocketError};
 use crate::voice_catalog::VoiceCatalog;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -533,11 +533,11 @@ impl<B: TtsBackend + 'static, A: AudioPlaying + 'static> VoxDaemon<B, A> {
                             } else {
                                 &request.envelope.voice
                             };
-                            // 명시한 감정·말투, 결정 요청, 조용한 모드, calm 감정 모드를 기본 활기보다 우선한다.
+                            // 명시한 감정·말투, 결정 요청, 조용한 모드, 건조한 감정 모드를 기본 활기보다 우선한다.
                             let lively = english
                                 && request.lane == SpeechLane::Companion
                                 && !request.decision
-                                && current.emotion_mode != EmotionMode::Calm
+                                && current.emotion_mode != EmotionMode::Dry
                                 && matches!(current.mode, VoxMode::Normal | VoxMode::Verbose)
                                 && effective_tone.is_none()
                                 && effective_emotion == SpeechEmotion::Neutral;
@@ -553,13 +553,7 @@ impl<B: TtsBackend + 'static, A: AudioPlaying + 'static> VoxDaemon<B, A> {
                                     current.reference_audio.as_deref(),
                                 )
                             });
-                            let voice_prompt = if ref_audio.is_some() {
-                                None
-                            } else {
-                                Some(TtsEngine::preset(voice).design_prompt)
-                            };
                             let instruct = EmotionProsody::build_voxcpm2_instruct(
-                                voice_prompt,
                                 resolved_emotion,
                                 current.emotion_mode,
                                 effective_tone,
