@@ -151,10 +151,10 @@ struct PlaybackState {
 impl PlaybackState {
     /// 클립 길이에 더하는 여유. 장치가 오류도 없이 콜백을 멈춘 경우에도 재생 스레드가 영원히 묶이지 않게 한다.
     const STALL_MARGIN: std::time::Duration = std::time::Duration::from_secs(3);
-    /// 중단 시 페이드아웃 길이(60ms). 뚝 끊기는 클릭을 없앤다.
-    const FADE_SECONDS: f64 = 0.06;
+    /// 중단 시 페이드아웃 길이(300ms). 말이 뚝 끊기지 않고 잦아들게 한다.
+    const FADE_SECONDS: f64 = 0.3;
     /// 페이드가 끝나길 기다리는 상한. 콜백이 안 돌아도 `stop`이 묶이지 않게 한다.
-    const FADE_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+    const FADE_WAIT: std::time::Duration = std::time::Duration::from_millis(600);
 
     fn fade_frames_for(sample_rate: f64) -> usize {
         ((sample_rate * Self::FADE_SECONDS).round() as usize).max(1)
@@ -175,7 +175,7 @@ impl PlaybackState {
         }
     }
 
-    /// 출력 버퍼를 채운다. 중단 요청이 있으면 남은 소리를 선형으로 줄여 0으로 만든다.
+    /// 출력 버퍼를 채운다. 중단 요청이 있으면 남은 소리를 부드럽게 줄여 0으로 만든다.
     fn fill(&self, data: &mut [f32]) {
         if self.signalled.load(Ordering::SeqCst) {
             data.fill(0.0);
@@ -190,12 +190,18 @@ impl PlaybackState {
 
         if self.stopped.load(Ordering::SeqCst) {
             let faded = self.fade_pos.load(Ordering::SeqCst);
+            // 남은 소리가 페이드보다 짧으면 그 안에서 끝까지 줄인다(조각 끝에서 뚝 끊기지 않게).
+            let fade_frames = self
+                .fade_frames
+                .min(faded + remaining / self.channels)
+                .max(1);
             for (i, frame) in data.chunks_exact_mut(self.channels).enumerate() {
                 let n = faded + i;
-                let gain = if n >= self.fade_frames {
+                let gain = if n >= fade_frames {
                     0.0
                 } else {
-                    1.0 - n as f32 / self.fade_frames as f32
+                    let progress = n as f32 / fade_frames as f32;
+                    0.5 * (1.0 + (std::f32::consts::PI * progress).cos())
                 };
                 for sample in frame {
                     *sample *= gain;
@@ -203,7 +209,7 @@ impl PlaybackState {
             }
             let next = faded + data.len() / self.channels;
             self.fade_pos.store(next, Ordering::SeqCst);
-            if next >= self.fade_frames {
+            if next >= fade_frames {
                 self.signal_finished();
                 return;
             }
@@ -617,15 +623,15 @@ mod tests {
     #[test]
     fn stop_fades_out_to_silence_then_signals_finished() {
         let fade_samples = PlaybackState::fade_frames_for(24_000.0);
-        assert_eq!(fade_samples, 1_440);
-        assert_eq!(PlaybackState::fade_frames_for(44_100.0), 2_646);
+        assert_eq!(fade_samples, 7_200);
+        assert_eq!(PlaybackState::fade_frames_for(44_100.0), 13_230);
 
         let state = PlaybackState::new(vec![1.0; fade_samples * 2], 24_000.0, 1);
         state.stopped.store(true, Ordering::SeqCst);
         let mut first = vec![0.0; 500];
         state.fill(&mut first);
         assert!(
-            first[0] > 0.99 && first.windows(2).all(|w| w[1] < w[0]),
+            first[0] > 0.99 && first.windows(2).all(|w| w[1] <= w[0]) && first[499] < first[0],
             "점점 줄어든다"
         );
         assert!(!*state.finished.lock().unwrap());
@@ -636,6 +642,16 @@ mod tests {
             rest[rest.len() - 400..].iter().all(|s| *s == 0.0),
             "끝은 무음"
         );
+        assert!(*state.finished.lock().unwrap());
+    }
+
+    #[test]
+    fn stop_near_the_end_of_a_chunk_still_fades_to_silence() {
+        let state = PlaybackState::new(vec![1.0; 1_000], 24_000.0, 1);
+        state.stopped.store(true, Ordering::SeqCst);
+        let mut out = vec![0.0; 1_000];
+        state.fill(&mut out);
+        assert!(out[0] > 0.99 && out[999] < 0.001, "{} {}", out[0], out[999]);
         assert!(*state.finished.lock().unwrap());
     }
 
